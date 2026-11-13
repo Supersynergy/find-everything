@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reduce local Instantfind passage latency by reading only required Q4 token rows directly, caching at most 64 exact passage vectors and bounding worker BPE/SQLite caches. Preserve embeddings, rankings and source/filter checks; add new frozen DE/EN real-file comparisons and resource regressions.
+
 ## 0.3.42 — 2026-11-13
 
 - Refine document ranking with up to twelve query-selected late passages from the full-text cache. Keep snippets in SQLite until requested; preserve hard filters and original cosine scores. Split the pinned model graph from its token table and map only requested rows to reduce search memory without changing model vectors. Passage refinement adds query latency.

@@ -12,7 +12,9 @@ Die erste Einrichtung benötigt einen lokalen ONNX-Gemma-Q4-Export und eine
 Python-Umgebung mit `numpy` und `onnxruntime`. Die Einrichtung erstellt aus dem
 gepinnten Tokenizer eine private SQLite-Tabelle für Vokabular und BPE-Regeln.
 Zusätzlich trennt sie die große Token-Tabelle vom Modellgraphen. Bei der Inferenz
-werden nur benötigte Zeilen eingelesen und die Speicherabbildungen sofort geschlossen.
+werden nur benötigte quantisierte Token-Zeilen mit direkten Dateizugriffen gelesen.
+Der Worker hält maximal 64 Passage-Vektoren, 1.024 BPE-Merge-Einträge und einen
+128-KiB-SQLite-Seitencache; Modell und Dokumentvektoren bleiben kompatibel.
 Bereits eingerichtete alte Modelle funktionieren weiter; erneutes `setup` aktiviert
 die sparsame Variante. Die Modellgewichte und vorhandenen Dokumentvektoren bleiben
 kompatibel. Es wird nichts trainiert.
@@ -147,3 +149,23 @@ Rohdaten, eingefrorene Aufgaben, Quellen-Hashes und Grenzen stehen unter
 Die Änderungen liegen im Branch `feat/instantfind`, zusammengeführt mit 0.3.41.
 Der Messbericht unterscheidet den ursprünglichen Blindtest von der anschließenden
 Integrationskontrolle.
+
+
+## Schnellere Passageprüfung bei gleichem Ranking
+
+Eine weitere Optimierung liest Token-Gewichte direkt per `pread`, statt sie für
+jede Passage neu in den Speicher einzublenden. Ein auf 64 Einträge begrenzter
+Cache hält exakt wiederverwendbare Passage-Vektoren (192 KiB plus Textschlüssel).
+Quellstand, Dateifilter und Änderungsprüfungen werden weiterhin je Suche geprüft.
+Die BPE-Caches sind kleiner; ein Cache-Miss verändert nur die Zahl der Lesezugriffe.
+
+Nach einem ersten 40-Fragen-Test wurden ausschließlich Speichergrenzen angepasst.
+Ein zusätzlicher, separat eingefrorener Blindtest mit 24 neuen DE/EN-Fragen auf
+PDF-, Office- und Projektdateien lieferte identische vollständige Top-20-Listen:
+21/24 Ersttreffer, 23/24 Top-3 und 24/24 Top-20. Median 423 → 295 ms, konservativ
+summierter Backend-Spitzen-RAM 187 → 179 MiB. Die ersten 40 Fragen behalten ebenfalls
+ihre vollständigen Ergebnislisten. Dies ist ein Laufzeitgewinn, kein weiterer
+Trefferquotengewinn. Paare teilen ein Zieldokument; keine Zufallsstichprobe.
+
+Methoden, verworfene Varianten und Rohdaten:
+`/Users/master/BASE/data/fe-instantfind-efficient-20261113/REPORT.md`.
