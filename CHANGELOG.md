@@ -2,7 +2,21 @@
 
 ## Unreleased
 
-- Reduce local Instantfind passage latency by reading only required Q4 token rows directly, caching at most 64 exact passage vectors and bounding worker BPE/SQLite caches. Preserve embeddings, rankings and source/filter checks; add new frozen DE/EN real-file comparisons and resource regressions.
+- Integrate direct Q4 row reads and bounded tokenizer caches with the current identity-checked passage cache. Refresh the prepared document index and verify native app search, paired quality, latency and memory.
+
+## 0.3.45 — 2026-11-14
+
+- Coalesce repeat file removals and skip property refreshes for the watcher's own databases. Preserve membership changes, directory tombstones and ordinary file metadata.
+- Cache per-scope options and journal counts, continue large event batches across event-loop yields, and checkpoint otherwise quiet streams at most once a minute during activity.
+
+## 0.3.44 — 2026-11-13
+
+- Keep `fe explain` metadata-only by skipping the full property-count scan. Report the count as unknown with an explicit exactness flag; retain exact status counting for existing callers.
+
+## 0.3.43 — 2026-11-13
+
+- Reuse bounded passage embeddings within the resident model worker, retaining exact ranking, filters and source-version checks. Invalidate query and passage caches when the configured model/runtime identity changes or the worker closes.
+- Bound passage payloads to 512 entries / 2 MiB and query payloads to 128 entries / 1 MiB. Record cache reuse in search diagnostics without writing document text or a new disk cache.
 
 ## 0.3.42 — 2026-11-13
 
