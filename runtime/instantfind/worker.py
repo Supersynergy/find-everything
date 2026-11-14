@@ -15,8 +15,8 @@ compact=(root/'tokenizer.sqlite').is_file()
 if compact:
     tokenizer=CompactTokenizer(root/'tokenizer.sqlite')
     # Smaller lookup caches change I/O work, never token IDs.
-    tokenizer.db.execute('PRAGMA cache_size=-128')
-    tokenizer.merge=lru_cache(maxsize=1024)(tokenizer._merge)
+    tokenizer.db.execute('PRAGMA cache_size=-512')
+    tokenizer.merge=lru_cache(maxsize=4096)(tokenizer._merge)
 else:
     from tokenizers import Tokenizer
     tokenizer=Tokenizer.from_file(str(root/'tokenizer.json'))
@@ -42,6 +42,15 @@ except AttributeError:
     def release_heap():return 0
 release_heap()
 
+# Fixed model rows only: <=512 * 480 bytes of weight/scale payload plus bounded overhead.
+# Existing runtime-identity checks restart the process when model files change.
+@lru_cache(maxsize=512)
+def token_row(token):
+    packed=os.pread(weights_fd,384,token*384)
+    scales=os.pread(weights_fd,96,100663296+token*96)
+    if len(packed)!=384 or len(scales)!=96:raise ValueError('Truncated token table')
+    return packed,scales
+
 def embed(request):
     texts=request['texts']
     if not isinstance(texts,list) or not 1<=len(texts)<=4 or any(not isinstance(t,str) or not t.strip() or len(t)>8000 for t in texts):raise ValueError('Use 1–4 bounded texts')
@@ -60,8 +69,9 @@ def embed(request):
         if '/model/embed_tokens/Gather/output_0' in inputs:
             # Read only needed rows; do not map/unmap the whole table per passage.
             ids=data['input_ids']
-            packed=np.frombuffer(b''.join(os.pread(weights_fd,384,int(token)*384) for token in ids.flat),dtype=np.uint8).reshape((*ids.shape,384))
-            scales=np.frombuffer(b''.join(os.pread(weights_fd,96,100663296+int(token)*96) for token in ids.flat),dtype='<f4').reshape((*ids.shape,24))
+            rows=[token_row(int(token)) for token in ids.flat]
+            packed=np.frombuffer(b''.join(row[0] for row in rows),dtype=np.uint8).reshape((*ids.shape,384))
+            scales=np.frombuffer(b''.join(row[1] for row in rows),dtype='<f4').reshape((*ids.shape,24))
             unpacked=np.empty((*packed.shape[:-1],768),dtype=np.float32)
             unpacked[...,0::2]=((packed & 15).astype(np.int8)<<4>>4).astype(np.float32)
             unpacked[...,1::2]=((packed >> 4).astype(np.int8)<<4>>4).astype(np.float32)

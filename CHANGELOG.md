@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Integrate direct Q4 row reads and bounded tokenizer caches with the current identity-checked passage cache. Refresh the document index and verify native app search, paired quality, latency and memory.
+- Integrate direct Q4 row reads, bounded immutable token-row reuse and balanced tokenizer caches with the current identity-checked passage cache. Refresh the document index and verify native app search, paired quality, latency and memory.
 
 ## 0.3.48 — 2026-11-14
 

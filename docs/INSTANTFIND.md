@@ -169,3 +169,29 @@ Trefferquotengewinn. Paare teilen ein Zieldokument; keine Zufallsstichprobe.
 
 Methoden, verworfene Varianten und Rohdaten:
 `/Users/master/BASE/data/fe-instantfind-efficient-20261113/REPORT.md`.
+
+
+## Aktueller lokaler Stand: 14. November 2026
+
+Die Optimierung ist mit 0.3.48 zusammengeführt und lokal installiert. Der Index
+`instantfind-projects` ist wieder bereit (36 Dokumente, 184 Abschnitte). Im App-Suchfeld
+den Index wählen und beispielsweise `meaning:"Welche Implementierung liest Text aus Dokumenten?" ext:ts`
+eingeben. Deutsche und englische Suche, Tastaturwahl und Dateivorschau wurden in
+der sichtbaren App geprüft.
+
+Der aktuelle Worker liest Gewichtszeilen direkt und hält höchstens 512 unveränderliche
+Token-Zeilen vor. Tokenizer-Grenzen: 512 KiB SQLite, 4.096 BPE-Merges. Die bestehende
+versionierte TS-Wiederverwendung für Query-/Passage-Vektoren bleibt erhalten; es gibt
+keinen zweiten Python-Passage-Cache. Modell, Ranking und Dokumentvektoren bleiben kompatibel.
+
+Der aktuelle 64-Fragen-Vergleich auf 489 lesbaren Echtdateien behält 59 Ersttreffer,
+62 Top-3 und 64 Top-20. Median 446 → 393 ms, Backend-Spitzensumme 198 → 188 MiB.
+Beim kleinen Projektset bleiben 13/16 Ersttreffer und 16/16 Top-20; die unverbundenen
+Einzellauf-Mediane liegen beide bei etwa 104 ms. Ein zeitlich verschachtelter Test
+mit Produktionsreadern lag bei 229 → 177 ms. Diese Messwege getrennt halten.
+
+Der gesamte laufende App-Prozessbaum enthält außerdem globale Datei-/Medienwartung:
+zuletzt rund 719 MiB RSS-Summe, zuvor unter Last 1,8 GiB. Das ist kein eindeutiger
+physischer Speicherwert. Die 188 MiB sind ausschließlich der isolierte Dokument-Suchvergleich.
+Details, Grenzen, unabhängige Review und Rückbau:
+`/Users/master/BASE/data/fe-instantfind-app-20261114/REPORT.md`.
