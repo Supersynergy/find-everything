@@ -1,5 +1,6 @@
 """Local CPU-only Gemma embedding worker. No model downloads or remote code."""
 import json,sys,time,os,resource
+from functools import lru_cache
 sys.dont_write_bytecode=True
 from pathlib import Path
 import numpy as np
@@ -13,11 +14,15 @@ session=ort.InferenceSession(str(root/'onnx/core.onnx') if (root/'onnx/core.onnx
 compact=(root/'tokenizer.sqlite').is_file()
 if compact:
     tokenizer=CompactTokenizer(root/'tokenizer.sqlite')
+    # Smaller lookup caches change I/O work, never token IDs.
+    tokenizer.db.execute('PRAGMA cache_size=-128')
+    tokenizer.merge=lru_cache(maxsize=1024)(tokenizer._merge)
 else:
     from tokenizers import Tokenizer
     tokenizer=Tokenizer.from_file(str(root/'tokenizer.json'))
     tokenizer.enable_truncation(max_length=256)
 setup_ms=1000*(time.perf_counter()-start)
+weights_fd=os.open(root/'onnx/model_q4.onnx_data',os.O_RDONLY)
 inputs={x.name for x in session.get_inputs()};outputs=[x.name for x in session.get_outputs()]
 # Return unused CPU scratch allocations to the OS; model weights remain live.
 # macOS malloc.h documents NULL/0 as maximum relief across this process's zones.
@@ -53,10 +58,10 @@ def embed(request):
         if 'position_ids' in inputs:data['position_ids']=np.broadcast_to(np.arange(data['input_ids'].shape[1],dtype=np.int64),data['input_ids'].shape)
         if 'token_type_ids' in inputs:data['token_type_ids']=np.zeros_like(data['input_ids'])
         if '/model/embed_tokens/Gather/output_0' in inputs:
-            packed_map=np.memmap(root/'onnx/model_q4.onnx_data',mode='r',dtype=np.uint8,shape=(262144,384))
-            scales_map=np.memmap(root/'onnx/model_q4.onnx_data',mode='r',dtype='<f4',offset=100663296,shape=(262144,24))
-            packed=np.array(packed_map[data['input_ids']]);scales=np.array(scales_map[data['input_ids']])
-            packed_map._mmap.close();scales_map._mmap.close()
+            # Read only needed rows; do not map/unmap the whole table per passage.
+            ids=data['input_ids']
+            packed=np.frombuffer(b''.join(os.pread(weights_fd,384,int(token)*384) for token in ids.flat),dtype=np.uint8).reshape((*ids.shape,384))
+            scales=np.frombuffer(b''.join(os.pread(weights_fd,96,100663296+int(token)*96) for token in ids.flat),dtype='<f4').reshape((*ids.shape,24))
             unpacked=np.empty((*packed.shape[:-1],768),dtype=np.float32)
             unpacked[...,0::2]=((packed & 15).astype(np.int8)<<4>>4).astype(np.float32)
             unpacked[...,1::2]=((packed >> 4).astype(np.int8)<<4>>4).astype(np.float32)
