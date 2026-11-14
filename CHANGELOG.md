@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-- Integrate direct Q4 row reads and bounded tokenizer caches with the current identity-checked passage cache. Refresh the prepared document index and verify native app search, paired quality, latency and memory.
+- Integrate direct Q4 row reads and bounded tokenizer caches with the current identity-checked passage cache. Refresh the document index and verify native app search, paired quality, latency and memory.
+
+## 0.3.46 — 2026-11-14
+
+- Consolidate pending path changes during live indexing and index recent changes by scope and revision.
+- Batch durable flat-export checkpoints across multiple read pages.
 
 ## 0.3.45 — 2026-11-14
 
