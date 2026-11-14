@@ -29,7 +29,7 @@ function tune(db:Database) {db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size
 // Readers keep the whole accelerator reachable through one mapping instead of
 // copying every trigram page through read(2); the page cache grows to 64 MiB so
 // repeated keystrokes stop re-reading the same B-tree and FTS pages.
-function tuneReader(db:Database) {db.function('fe_word',{deterministic:true},(s:string,t:string,c:number)=>Number(wordMatch(s,t,!!c)));db.function('fe_nfc',{deterministic:true},(s:string)=>s.normalize('NFC'));db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY; PRAGMA threads=1; PRAGMA mmap_size=2147483648;');}
+function tuneReader(db:Database) {db.function('fe_word',{deterministic:true},(s:string,t:string,c:number)=>Number(wordMatch(s,t,!!c)));db.function('fe_nfc',{deterministic:true},(s:string)=>s.normalize('NFC'));db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY; PRAGMA threads=1; PRAGMA mmap_size=16777216;');}
 function closeCached(index:string) {const c=connections.get(index);if(c){c.db.close();connections.delete(index);}}
 function closeProperties(index:string){if(propertyConnection?.index===index){propertyConnection.db.close();propertyConnection=undefined;}}
 function openProperties(index:string):Database|undefined {

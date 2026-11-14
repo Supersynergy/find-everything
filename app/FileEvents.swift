@@ -2,6 +2,27 @@ import Foundation
 import CoreServices
 import Darwin
 
+// The guardian only waits for its owning service pipe. It needs no JS runtime.
+if CommandLine.arguments.dropFirst().elementsEqual(["--capabilities"]) {
+  print("{\"indexGuardian\":1}");exit(0)
+}
+if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--guard" {
+  guard let group=Int32(CommandLine.arguments[2]),group>1 else {exit(2)}
+  var input=Data(),chunk=[UInt8](repeating:0,count:64)
+  while true {
+    let count=read(STDIN_FILENO,&chunk,chunk.count)
+    if count<0 {if errno==EINTR {continue};break}
+    if count==0 {break}
+    guard input.count+count<=64 else {break}
+    input.append(contentsOf:chunk.prefix(count))
+  }
+  if input==Data("complete\n".utf8) {exit(0)}
+  for signal in [SIGCONT,SIGTERM] {if kill(-group,signal) != 0 && errno != ESRCH {exit(2)}}
+  sleep(1)
+  if kill(-group,SIGKILL) != 0 && errno != ESRCH {exit(2)}
+  exit(0)
+}
+
 struct Target: Decodable { let name: String; let paths: [String]; let since: Double }
 struct Root: Decodable { let path: String; let since: Double; let cursor: String?; let uuid: String?; let targets: [Target]?; let excludes: [String]? }
 struct Config: Decodable { let roots: [Root] }

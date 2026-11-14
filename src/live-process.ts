@@ -1,5 +1,6 @@
-import {spawn, type ChildProcess} from 'node:child_process';
+import {spawn, spawnSync, type ChildProcess} from 'node:child_process';
 import path from 'node:path';
+import os from 'node:os';
 import {startLive} from './live';
 import {validateName} from './catalog';
 declare const Bun:{main:string};
@@ -7,6 +8,9 @@ declare const Bun:{main:string};
 /** One parent-owned watcher process; reuse the existing process-group guardian. */
 export function startLiveProcess(names?:string[],onFailure:()=>void=()=>{}):Promise<()=>void>{
   const source=Bun.main.includes('$bunfs')?[]:[path.join(__dirname,'cli.ts')];
+  const helper=process.env.FE_INDEX_GUARDIAN||path.join(os.homedir(),'Applications/Find Everything.app/Contents/Helpers/fe-events');
+  const capability=process.platform==='darwin'?spawnSync(helper,['--capabilities'],{input:'',encoding:'utf8',timeout:1000}):undefined;
+  let native=false;try{native=capability?.status===0&&JSON.parse(capability.stdout).indexGuardian===1;}catch{}
   return new Promise((resolve,reject)=>{
     let stopped=false,ready=false,buffer='',guardian:ChildProcess|undefined;
     const child=spawn(process.execPath,[...source,'_live-worker',JSON.stringify(names??null)],{
@@ -28,7 +32,7 @@ export function startLiveProcess(names?:string[],onFailure:()=>void=()=>{}):Prom
     child.once('error',fail);
     child.once('spawn',()=>{
       if(process.platform==='win32'||!child.pid)return;
-      guardian=spawn(process.execPath,[...source,'_index-guardian',String(child.pid)],{stdio:['pipe','ignore','inherit']});
+      guardian=native?spawn(helper,['--guard',String(child.pid)],{stdio:['pipe','ignore','inherit']}):spawn(process.execPath,[...source,'_index-guardian',String(child.pid)],{stdio:['pipe','ignore','inherit']});
       guardian.once('error',fail);
       guardian.stdin?.on('error',()=>{});
     });

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bound filename-reader memory, use the existing native helper for process guarding, and release idle scratch without unloading document models or stopping live indexing. Whole-app/DE-EN/freshness/idle evidence is in the local Instantfind report.
+
 - Integrate direct Q4 row reads, bounded immutable token-row reuse and balanced tokenizer caches with the current identity-checked passage cache. Refresh the document index and verify native app search, paired quality, latency and memory.
 
 ## 0.3.48 — 2026-11-14

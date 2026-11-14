@@ -195,3 +195,25 @@ zuletzt rund 719 MiB RSS-Summe, zuvor unter Last 1,8 GiB. Das ist kein eindeutig
 physischer Speicherwert. Die 188 MiB sind ausschließlich der isolierte Dokument-Suchvergleich.
 Details, Grenzen, unabhängige Review und Rückbau:
 `/Users/master/BASE/data/fe-instantfind-app-20261114/REPORT.md`.
+
+### Speicher der gesamten App
+
+Der lokale Speicher-Slice begrenzt vorbereitete Dateisuch-Reader auf 8 MiB SQLite-
+Seitencache und 16 MiB Mapping pro Verbindung. Der vorhandene native Event-Helfer
+übernimmt die Prozesswache; ältere Helfer behalten die bisherige Rückfallroute.
+Nach zwei Sekunden ohne Arbeit werden unbenutzte JS-/SQLite-Arbeitspuffer freigegeben.
+Modell, Vektorcaches, Dateiwächter und Journal bleiben erhalten.
+
+Kontrollierter Dienstvergleich: 409 → 386 MiB RSS-Summe, 188 → 174 MiB physischer
+Footprint, alle 80 Ergebnislisten samt Folgeseiten gleich. Die gesamte App lag nach
+Neustart und Vergleichsanfragen bei 395 MiB RSS (vorher 744 MiB im älteren Prozessbaum);
+unter 2.048 Dateiereignissen maximal 434 MiB beobachtet. Der Neustart-/Cacheeffekt
+ist vom kleineren kontrollierten Codegewinn zu unterscheiden. Kein harter RAM-Deckel.
+Neue DE/EN-Fragen: unverändert 8/12 Top20; vier Ziele fehlen im gewählten Quellordner.
+Leerlaufprüfung, Einschränkungen und vollständige Belege:
+`/Users/master/BASE/data/fe-app-memory-20261114/REPORT.md`.
+
+Der abschließende reale Leerlauftest dauerte 11 Minuten 48 Sekunden ohne Suchanfragen.
+Die erste neue Frage brauchte 71 ms, Modell und Reader blieben erhalten. Danach lag
+die gesamte App bei 461 MiB RSS-Summe bzw. 241 MiB physischem Footprint. Dies ist der
+spätere Messwert; der 395-MiB-Wert direkt nach Neustart ist kein dauerhafter Deckel.
