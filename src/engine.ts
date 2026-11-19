@@ -580,9 +580,9 @@ export function parseQuery(q: string): ParsedQuery {
         continue;
       }
       if (k === "sort") {
-        if (/^(relevance|name|name-desc|path|path-desc|new|old|big|small|size)$/.test(lv))
+        if (/^(relevance|name|name-desc|path|path-desc|type|type-desc|new|old|big|small|size)$/.test(lv))
           pq.sort = lv === "size" ? "big" : lv;
-        else throw new Error('Unknown sort; use relevance, name, name-desc, path, path-desc, new, old, big or small');
+        else throw new Error('Unknown sort; use relevance, name, name-desc, path, path-desc, type, type-desc, new, old, big or small');
         continue;
       }
       if (k === "size") {
@@ -780,6 +780,7 @@ export function applyPostFilters(paths: string[], pq: ParsedQuery): string[] {
       (i) => Date.now() - i.mtime <= pq.dmFilter!.days * 86_400_000,
     );
   if (pq.sort === "name" || pq.sort === 'name-desc') items.sort((a,b)=>(path.basename(a.p).toLowerCase().localeCompare(path.basename(b.p).toLowerCase())||a.p.localeCompare(b.p))*(pq.sort==='name-desc'?-1:1));
+  else if(pq.sort==='type'||pq.sort==='type-desc')items.sort((a,b)=>(compare(extensionKey(a.p),extensionKey(b.p))||compare(path.basename(a.p).toLowerCase(),path.basename(b.p).toLowerCase())||compare(a.p,b.p))*(pq.sort==='type-desc'?-1:1));
   else if(pq.sort==='path'||pq.sort==='path-desc')items.sort((a,b)=>a.p.toLowerCase().localeCompare(b.p.toLowerCase())*(pq.sort==='path-desc'?-1:1));
   else if (pq.sort === "new") items.sort((a, b) => b.mtime - a.mtime);
   else if (pq.sort === "old") items.sort((a, b) => a.mtime - b.mtime);
@@ -793,10 +794,14 @@ export function matchesSize(value:number|null|undefined,filter:ParsedQuery['size
   if(!filter)return true;
   return filter.op==='range'?value>=filter.bytes&&value<=filter.maxBytes!:filter.op==='>'?value>filter.bytes:filter.op==='<'?value<filter.bytes:filter.op==='>='?value>=filter.bytes:filter.op==='<='?value<=filter.bytes:value===filter.bytes;
 }
+/** Lower-cased extension used by sort:type; names without a dot sort first (empty key). Mirrors the SQL expression in path-search. */
+export const extensionKey=(file:string)=>{const name=path.basename(file).toLowerCase(),dot=name.lastIndexOf('.');return dot<0?'':name.slice(dot+1);};
+const compare=(x:string,y:string)=>x<y?-1:x>y?1:0;
 export function compareSearchProperties(a:{path:string;size?:number|null;mtime?:number|null},b:{path:string;size?:number|null;mtime?:number|null},sort:string) {
   const compare=(x:string,y:string)=>x<y?-1:x>y?1:0,tie=compare(a.path,b.path);
   if(sort==='name'||sort==='name-desc')return (compare(path.basename(a.path).toLowerCase(),path.basename(b.path).toLowerCase())||tie)*(sort==='name-desc'?-1:1);
   if(sort==='path'||sort==='path-desc')return (compare((path.dirname(a.path)+'/').toLowerCase(),(path.dirname(b.path)+'/').toLowerCase())||compare(path.basename(a.path).toLowerCase(),path.basename(b.path).toLowerCase())||tie)*(sort==='path-desc'?-1:1);
+  if(sort==='type'||sort==='type-desc')return (compare(extensionKey(a.path),extensionKey(b.path))||compare(path.basename(a.path).toLowerCase(),path.basename(b.path).toLowerCase())||tie)*(sort==='type-desc'?-1:1);
   if(!['new','old','big','small'].includes(sort))throw new Error(`Not a property sort: ${sort}`);
   const field=sort==='new'||sort==='old'?'mtime':'size',x=a[field],y=b[field];
   if(x==null||y==null)return x==null?(y==null?tie:1):-1;

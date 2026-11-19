@@ -1689,15 +1689,15 @@ struct ResultColumnsView: View {
     return HStack(spacing:4) {
       Button {
         if let sort=column.nextSort(in:m.query) {m.setQueryOption("sort",sort)}
-        else {m.columnFilter=m.columnFilter == column ? nil : column}
       } label: {
       HStack(spacing:3) {
         Text(column.title).lineLimit(1)
-        Image(systemName:direction ?? (column == .type ? "chevron.down" : "arrow.up.arrow.down")).font(.system(size:8,weight:.bold)).frame(width:9)
+        Image(systemName:direction ?? "arrow.up.arrow.down").font(.system(size:8,weight:.bold)).frame(width:9)
         Circle().fill(filtered ? palette.selection : Color.clear).frame(width:4,height:4)
       }.foregroundStyle(filtered || direction != nil ? palette.text : palette.muted).contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityLabel(column == .type ? "Type filter" : "Sort by \(column.title)")
-        .help(column == .type ? "Open type filters" : "Sort by \(column.title) · click again to reverse")
+      }.buttonStyle(.plain).accessibilityLabel("Sort by \(column.title)")
+        .help("Sort by \(column.title) · click again to reverse · right-click to filter")
+        .contextMenu {Button("Filter \(column.title)…") {m.columnFilter=column}}
     }
   }
   var body: some View {
@@ -1705,6 +1705,9 @@ struct ResultColumnsView: View {
       HStack(spacing:10) {
         Button {m.columnFilter=m.columnFilter == nil ? .name : nil} label:{Image(systemName:"line.3.horizontal.decrease.circle")}
           .buttonStyle(.plain).frame(width:m.display.compact ? 16 : 24).accessibilityLabel(m.columnFilter == nil ? "Expand filter bar" : "Collapse filter bar")
+          .help("Filters · ⌘⇧3")
+          // The filters live in their own popover so opening them never pushes the results down.
+          .popover(isPresented:Binding(get:{m.columnFilter != nil},set:{if !$0 {m.columnFilter=nil}}),arrowEdge:.bottom) {ResultFiltersView().environmentObject(m)}
         heading(.name).frame(minWidth:96,maxWidth:.infinity,alignment:.leading)
         if m.display.compact && m.display.showPath {heading(.path).frame(minWidth:100,maxWidth:.infinity,alignment:.leading)}
         if m.display.showType {heading(.type).frame(width:48,alignment:.leading)}
@@ -1928,7 +1931,6 @@ struct SearchView: View {
       Divider()
       ResultColumnsView()
       ResultSortBar()
-      ResultFiltersView()
       if m.resultCount>10_000 {ResultNavigationBar()}
       if let error = m.actionError ?? m.errorMessage ?? m.shortcutWarning {
         HStack {

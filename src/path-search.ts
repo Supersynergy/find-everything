@@ -532,8 +532,10 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
     context.counts.set(countKey,coverage!);
   }
   const matched=coverage?.matched??context.rows;
-  const orders:Record<string,string>={name:'f.nameKey,f.id','name-desc':'f.nameKey DESC,f.id DESC',path:'d.pathKey,d.id,f.nameKey,f.id','path-desc':'d.pathKey DESC,d.id DESC,f.nameKey DESC,f.id DESC',new:'f.mtime DESC,f.id DESC',old:'f.mtime ASC NULLS LAST,f.id',big:'f.size DESC,f.id DESC',small:'f.size ASC NULLS LAST,f.id'};
-  const reverseOrders:Record<string,string>={name:orders['name-desc'],'name-desc':orders.name,path:orders['path-desc'],'path-desc':orders.path,new:'f.mtime ASC,f.id',old:'f.mtime DESC NULLS FIRST,f.id DESC',big:'f.size ASC,f.id',small:'f.size DESC NULLS FIRST,f.id DESC'};
+  // sort:type has no index: it orders the matched set by the lower-cased extension (empty when the name has no dot).
+  const typeKey="CASE WHEN instr(f.nameKey,'.')=0 THEN '' ELSE substr(f.nameKey,length(rtrim(f.nameKey,replace(f.nameKey,'.','')))+1) END";
+  const orders:Record<string,string>={name:'f.nameKey,f.id',type:typeKey+',f.nameKey,f.id','type-desc':typeKey+' DESC,f.nameKey DESC,f.id DESC','name-desc':'f.nameKey DESC,f.id DESC',path:'d.pathKey,d.id,f.nameKey,f.id','path-desc':'d.pathKey DESC,d.id DESC,f.nameKey DESC,f.id DESC',new:'f.mtime DESC,f.id DESC',old:'f.mtime ASC NULLS LAST,f.id',big:'f.size DESC,f.id DESC',small:'f.size ASC NULLS LAST,f.id'};
+  const reverseOrders:Record<string,string>={type:orders['type-desc'],'type-desc':orders.type,name:orders['name-desc'],'name-desc':orders.name,path:orders['path-desc'],'path-desc':orders.path,new:'f.mtime ASC,f.id',old:'f.mtime DESC NULLS FIRST,f.id DESC',big:'f.size ASC,f.id',small:'f.size DESC NULLS FIRST,f.id DESC'};
   const ranked=(!pq.sort&&pq.smart)||pq.sort==='relevance';
   const selections=ranked?(pq.learned||[]).flatMap(s=>{const p=splitPath(s.path),row=db.query('SELECT id FROM files WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?').get(p.parent,p.name);return row?[{id:row.id,boost:s.boost}]:[];}):[];
   const ranking=ranked?relevanceOrder(pq,selections):undefined;

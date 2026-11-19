@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Type column header now sorts like the other columns (`sort:type` / `sort:type-desc`, ordered by file extension; names without an extension first). Filters open from the funnel button or the header context menu in their own popover instead of a bar between header and results.
 - Rename the legacy `hypersearch` name to `findeverything`: data directory `~/.cache/findeverything` (override with `FE_DATA_DIR`), socket path, maintenance scope name and script defaults. Move an existing `~/.cache/hypersearch` there and leave a symlink at the old name so older installs keep working.
 - Final searches no longer wait for a long journal backlog. The lookup applies a time-bounded slice, then answers from the prepared lookup plus verified recent journal changes (including deletions) and reports that it is catching up. Multi-term and `sort:new/old/big/small` queries previously hit the 12-second reader limit and showed no matches.
 - The live service drains a lagging lookup in short background slices instead of one unbounded synchronous sync after every event batch.
