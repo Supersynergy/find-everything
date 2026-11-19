@@ -5,7 +5,7 @@
 # "everything" from the saved indexes instead of walking the disk again.
 set -uo pipefail
 FE="${FE_CLI:-$HOME/.local/bin/fe}"
-CACHE="${FE_DATA_DIR:-$HOME/.cache/hypersearch}"
+CACHE="${FE_DATA_DIR:-$HOME/.cache/findeverything}"
 LOG="$CACHE/maintain.log"
 LOCK="$CACHE/maintain.lock"
 LIVE="$CACHE/live.sqlite"
@@ -16,7 +16,7 @@ PREPARE_PASSES="${FE_PREPARE_PASSES:-4}"
 INDEX_SECONDS="${FE_INDEX_SECONDS:-3600}"
 DERIVED=" everything all "
 SCOPES=("$@")
-[ ${#SCOPES[@]} -gt 0 ] || read -r -a SCOPES <<<"${FE_MAINTAIN_SCOPES:-home downloads applications master base hypersearch sounds}"
+[ ${#SCOPES[@]} -gt 0 ] || read -r -a SCOPES <<<"${FE_MAINTAIN_SCOPES:-home downloads applications master base findeverything sounds}"
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 

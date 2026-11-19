@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "hypersearch",
+      "name": "find-everything",
       "dependencies": {
         "@raycast/api": "^2.12.0",
       },

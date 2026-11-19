@@ -808,9 +808,11 @@ final class Model: ObservableObject {
     queryViews[key]=QueryView(items:items,total:totalMatches,snapshot:resultSnapshot,ms:lastMs,bytes:cost);queryOrder.append(key)
     resultCache.budget=resultBudget
     if query.trimmingCharacters(in:.whitespaces).isEmpty,windowStart==0 {
-      let first=startupView==nil
+      // Save on every settled empty-query view, not only the first one: a cache
+      // loaded for another scope otherwise stays foreign for the whole run and
+      // every launch has to search from scratch. save() skips identical bytes.
       startupView=WarmResults(scope:scope.rawValue,query:viewOptions.effectiveQuery("",learning:display.habitRanking),total:resultCount,entries:items.map{WarmResults.Entry(path:$0.path,size:$0.indexedSize,mtime:$0.indexedMtime,directory:$0.indexedDirectory)})
-      if first {saveStartupView()}
+      saveStartupView()
     }
   }
   func saveStartupView() {

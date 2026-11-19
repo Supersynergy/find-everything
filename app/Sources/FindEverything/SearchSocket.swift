@@ -18,7 +18,7 @@ struct SearchReply: Decodable {
 enum SearchSocket {
   private static let clientID=UUID().uuidString
   static let path = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent(".cache/hypersearch/run/search.sock").path
+    .appendingPathComponent(".cache/findeverything/run/search.sock").path
 
   static func search(_ query: String, index: String, offset: Int = 0, limit: Int = 300,generation:Int?=nil,interactive:Bool=false,preview:Bool=false) async throws -> SearchReply {
     var url = URLComponents(); url.path = "/v1/search"

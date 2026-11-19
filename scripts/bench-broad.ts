@@ -11,7 +11,7 @@ const [baseline,candidate,output,index='everything']=process.argv.slice(2);
 if(!baseline||!candidate||!output)throw new Error('Usage: bench-broad.ts baseline-cli|@reference.json candidate-cli output [existing-index]');
 const dir=mkdtempSync(path.join(tmpdir(),'fe-broad-'));
 const queries=['d omit:system;generated sort:name','d omit:system;generated sort:big','sort:big','do omit:system;generated sort:name','ext:ts omit:system;generated sort:name','a sort:name'];
-const files=[`index-${index}.txt`,`search-${index}.sqlite`].map(p=>path.join(process.env.FE_DATA_DIR||path.join(process.env.HOME!,'.cache/hypersearch'),p));
+const files=[`index-${index}.txt`,`search-${index}.sqlite`].map(p=>path.join(process.env.FE_DATA_DIR||path.join(process.env.HOME!,'.cache/findeverything'),p));
 const stamps=()=>files.map(p=>{const s=statSync(p);return [s.mtimeMs,s.size]});
 const hash=(value:any)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const digest=(file:string)=>createHash('sha256').update(readFileSync(file)).digest('hex');

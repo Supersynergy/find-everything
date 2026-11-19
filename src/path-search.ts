@@ -243,7 +243,11 @@ function syncSlice(live:Database,index:string,after:number,partialRevision:numbe
   if(selected.length<rows.length)return {rows:selected.map(v=>v.row),applied:first-1,partialPath:selected.at(-1)!.row.path,partialRevision:first};
   return {rows:selected.map(v=>v.row),applied:first,partialPath:'',partialRevision:0};
 }
-export function syncSearch(index:string,interactive=false):PendingSearch|undefined {
+/** budgetMs>0 bounds the wall time spent applying journal slices. Slice size adapts to the
+ * measured cost per row, so one transaction never overshoots the budget by much and a
+ * huge backlog is drained over many calls instead of blocking a single caller. */
+export function syncSearch(index:string,interactive=false,budgetMs=0):PendingSearch|undefined {
+  const startedAt=performance.now();let sliceRows=interactive?SYNC_ROWS:2048,rowCost=0;
   const file=searchIndexPath(index);
   // A canceled disposable reader may leave a hot rollback journal. Recover in
   // a writable connection before opening the normal read-only snapshot handle.
@@ -274,7 +278,8 @@ export function syncSearch(index:string,interactive=false):PendingSearch|undefin
     // Pin the observed target in this WAL read transaction. Exact/final queries
     // finish this generation in durable chunks even while new revisions arrive.
     while(committed<revision){
-      const slice=bounded?syncSlice(live,index,committed,Number(getMeta(db,'syncPartialRevision')||0),getMeta(db,'syncPartialPath')||'',revision,interactive?SYNC_ROWS:2048):undefined;
+      const slice=bounded?syncSlice(live,index,committed,Number(getMeta(db,'syncPartialRevision')||0),getMeta(db,'syncPartialPath')||'',revision,sliceRows):undefined;
+      const sliceStarted=performance.now();
       const changes=slice?.rows??journalChanges(live,index,committed);
       let namesChanged=false;
       db.transaction(()=>{
@@ -293,6 +298,13 @@ export function syncSearch(index:string,interactive=false):PendingSearch|undefin
       })();
       committed=slice?.applied??revision;
       if(interactive&&committed<revision)return {source,applied:committed,target:revision};
+      if(budgetMs>0&&committed<revision){
+        const elapsed=performance.now()-startedAt,used=performance.now()-sliceStarted;
+        if(elapsed>=budgetMs)return {source,applied:committed,target:revision};
+        // Size the next slice to the time left, never below 64 or above 2048 rows.
+        rowCost=Math.max(rowCost*0.5,used/Math.max(1,(changes as any[]).length));
+        sliceRows=Math.max(SYNC_ROWS,Math.min(2048,Math.floor((budgetMs-elapsed)/Math.max(0.05,rowCost))));
+      }
     }
   } finally {try{db?.close();}finally{live.close();release?.();}}
 }
@@ -596,6 +608,102 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   }
 }
 
+/** Exact selective filename search while the prepared lookup trails the journal.
+ * FTS enumerates every prepared name/parent containing the literal. Fold only
+ * pending rows matching the same query, then check each candidate's ancestry.
+ * Higher-cardinality searches use the regular ordered, resumable lookup. */
+export function canReadPendingLiteral(pq:ParsedQuery,offset:number) {
+  if(offset||pq.sort||pq.smart||pq.wholeWord||pq.matchCase!==undefined||pq.omit?.length||pq.favorites||pq.fuzzy.length||pq.sizeFilter||pq.dmFilter||pq.constraints.length!==1)return false;
+  const c=pq.constraints[0];
+  return !c.negate&&c.field!=='folder'&&!!c.literal&&[...c.literal].length>=3&&!c.literal.includes('/');
+}
+export function exactPendingLiteral(index:string,pq:ParsedQuery,limit:number,pending:PendingSearch,preview=false) {
+  const prepared=openReady(index,true);if(!prepared)return;
+  const live=new Database(livePath(),{readonly:true}),literal=pq.constraints[0].literal!.normalize('NFC').toLowerCase(),nameOnly=pq.constraints[0].field==='name';
+  const candidates=new Map<string,string>(),quoted='"'+literal.replace(/"/g,'""')+'"';
+  // Keeping all matches below a fixed ceiling permits the ordinary SQLite
+  // ordering for broad/paginated results and bounds memory for this fast path.
+  const maxCandidates=512;
+  const add=(p:string)=>{
+    const clean=p.replace(/\/$/,'')||'/';
+    const target=nameOnly?path.basename(clean):clean;
+    if(target.normalize('NFC').toLowerCase().includes(literal)&&(!candidates.has(clean)||p.endsWith('/')))candidates.set(clean,p);
+    return candidates.size<=maxCandidates;
+  };
+  try{
+    prepared.exec('BEGIN');live.exec('PRAGMA busy_timeout=1000; BEGIN');
+    const source=getMeta(prepared,'source'),applied=Number(getMeta(prepared,'liveRevision'));
+    const state=live.query('SELECT revision FROM scopes WHERE name=? AND stamp=?').get(index,source);
+    if(source!==pending.source||!state||baseStamp(index)!==source)return;
+    const tables=journalTables(live).filter(t=>t!=='tree_barriers');
+    if(preview){
+      // Count index entries before filtering by membership or term. A no-match
+      // preview remains bounded even with millions of unrelated tombstones.
+      let budget=16384;
+      for(const t of tables){
+        const n=live.query('SELECT count(*) AS n FROM (SELECT 1 FROM '+t+' INDEXED BY '+t+'_revision WHERE scope=? AND revision>? LIMIT ?)').get(index,applied,budget+1).n;
+        if(n>budget)return;
+        budget-=n;
+      }
+    }
+    const nameRows=prepared.query('SELECT '+FULL+' AS path FROM names_fts JOIN files f ON f.id=names_fts.rowid JOIN directories d ON d.id=f.parent WHERE names_fts MATCH ? LIMIT ?').all(quoted,maxCandidates+1);
+    if(nameRows.length>maxCandidates)return;
+    for(const row of nameRows)if(!add(row.path))return;
+    if(!nameOnly){
+      const parentRows=prepared.query('SELECT '+FULL+' AS path FROM directories_fts CROSS JOIN directories d ON d.id=directories_fts.rowid CROSS JOIN files f ON f.parent=d.id WHERE directories_fts MATCH ? LIMIT ?').all(quoted,maxCandidates+1);
+      if(parentRows.length>maxCandidates)return;
+      for(const row of parentRows)if(!add(row.path))return;
+    }
+    // Search pending rows only. An ASCII anchor avoids invoking JS for every row
+    // while remaining conservative for NFC/case folding of Unicode names.
+    const anchor=literal.match(/[._0-9 -]+/g)?.sort((a,b)=>b.length-a.length)[0];
+    const textAnchor=anchor||literal.match(/[a-z]{3,}/)?.[0];
+    // Non-ASCII paths can normalize to ASCII (e.g. Kelvin sign); include those
+    // candidates for the JS normalization check when using a letter anchor.
+    const asciiFast=anchor?' AND instr(path,?)>0':textAnchor?" AND (instr(lower(path),?)>0 OR length(path)<>length(CAST(path AS BLOB)))":'';
+    for(const t of tables){
+      const rows=live.query('SELECT path FROM '+t+' WHERE scope=? AND revision>? AND present=1'+asciiFast).iterate(index,applied,...(textAnchor?[textAnchor]:[]));
+      for(const row of rows)if(!add(row.path))return;
+    }
+    const exact=live.query(tables.map(t=>'SELECT present,revision FROM '+t+' WHERE scope=? AND path=?').join(' UNION ALL ')+' ORDER BY revision DESC LIMIT 1');
+    const layers=journalTables(live);
+    const barrier=live.query(layers.map(t=>'SELECT revision FROM '+t+' WHERE scope=? AND path=?'+(t==='tree_barriers'?'':' AND tree=1')).join(' UNION ALL ')+' ORDER BY revision DESC LIMIT 1');
+    const cutoffs=new Map<string,number>();
+    const cutoff=(p:string):number=>{
+      if(cutoffs.has(p))return cutoffs.get(p)!;
+      const own=barrier.get(...layers.flatMap(()=>[index,p]))?.revision??-1;
+      const value=p===path.dirname(p)?own:Math.max(own,cutoff(path.dirname(p)));
+      cutoffs.set(p,value);return value;
+    };
+    const visible=new Map<string,string>();
+    for(const [clean,display] of candidates){
+      const own=exact.get(...tables.flatMap(()=>[index,clean]));
+      if(own?.present===0||cutoff(path.dirname(clean))>(own?.revision??applied))continue;
+      visible.set(clean,display);
+    }
+    // The prepared order breaks identical basenames with file IDs. A partial
+    // lookup has no final ID for new paths; delegate ties and later pages.
+    if(visible.size>limit)return;
+    const names=new Set<string>();
+    const rows=[...visible.entries()].map(([p,display])=>({p,display,key:path.basename(p).normalize('NFC').toLowerCase()}));
+    for(const row of rows){if(names.has(row.key))return;names.add(row.key);}
+    rows.sort((a,b)=>Buffer.compare(Buffer.from(a.key),Buffer.from(b.key)));
+    const properties=rows.map(({p,display})=>{
+      const s=splitPath(p);
+      const old=prepared.query('SELECT size,mtime,dir FROM files WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?').get(s.parent,s.name);
+      if((exact.get(...tables.flatMap(()=>[index,p]))?.revision??-1)>applied){
+        try{const stat=fs.statSync(p);return {path:stat.isDirectory()?display:p,size:stat.size,mtime:stat.mtimeMs,dir:Number(stat.isDirectory())};}
+        catch(e){if(!['ENOENT','ENOTDIR','EPERM','EACCES'].includes(e.code))throw e;}
+      }
+      return {path:display,size:old?.size??null,mtime:old?.mtime??null,dir:old?.dir??null};
+    });
+    const paths=properties.map(r=>r.path);
+    return {paths,properties,offset:0,nextOffset:null,snapshotId:source+':'+state.revision+':overlay:'+getMeta(prepared,'propertiesRevision'),
+      snapshot:true,engine:'sqlite-journal',complete:true,coverage:{matched:paths.length,metadataUnknown:0},
+      warnings:['Configured exclusions and macOS permissions apply.']};
+  }finally{if(prepared.inTransaction)prepared.exec('ROLLBACK');live.close();}
+}
+
 /** An interactive backlog page uses the newest bounded journal entries and an
  * indexed basename lookup. Every candidate is checked against the exact latest
  * path and ancestor barriers in the same read transaction. */
@@ -642,12 +750,110 @@ export function pendingFilenamePage(index:string,pq:ParsedQuery,limit:number,off
     for(const [clean,p] of candidates){
       const own=exact.get(...tables.flatMap(()=>[index,clean]));
       if(own?.present===0||cutoff(path.dirname(clean))>(own?.revision??pending.applied))continue;
-      heap.add(p);
+      let display=p;
+      if(p.endsWith('/')&&own?.revision>pending.applied){
+        try{if(!fs.statSync(clean).isDirectory())display=clean;}
+        catch(e){if(!['ENOENT','ENOTDIR','EPERM','EACCES'].includes(e.code))throw e;}
+      }
+      heap.add(display);
     }
     return {paths:heap.page(0),offset:0,nextOffset:null,snapshotId:pending.source+':'+pending.applied+':pending:'+state.revision,
       snapshot:true,engine:'sqlite-trigram',provisional:true,complete:false,coverage:{matched:null,metadataUnknown:null},
       warnings:['The filename lookup is catching up. Showing verified recent matches and basename prefixes. Counts and pagination are pending.']};
   }finally{live.close();}
+}
+
+/** Journal rows still waiting for the prepared lookup. Scans only the hot `changes` layer
+ * (bounded by LIVE_PATH_LIMIT) and verifies every candidate against newer tombstones and
+ * subtree barriers, so a huge merged backlog never blocks a query. */
+function recentJournalMatches(index:string,pq:ParsedQuery,pending:PendingSearch,basePaths:string[]=[],budgetMs=1500):{fresh:string[];removed:Set<string>} {
+  const live=new Database(livePath(),{readonly:true}),matches=queryMatcher(pq),started=performance.now();
+  const found=new Map<string,string>();
+  try{
+    live.exec('PRAGMA busy_timeout=1000;BEGIN');
+    const state=live.query('SELECT revision FROM scopes WHERE name=? AND stamp=?').get(index,pending.source);
+    if(!state||baseStamp(index)!==pending.source)return {fresh:[],removed:new Set()};
+    const tables=journalTables(live).filter(t=>t!=='tree_barriers');
+    // The live service compacts the hot `changes` layer into `merged_changes`, so recent files can sit in
+    // either. Stream each layer newest-first through its revision index; the shared time budget bounds the
+    // work however large the backlog is (older pending rows appear once the lookup has caught up).
+    let n=0,expired=false;
+    for(const t of tables){
+      if(expired)break;
+      for(const row of live.query('SELECT path FROM '+t+' INDEXED BY '+t+'_revision WHERE scope=? AND revision>? AND present=1 ORDER BY revision DESC').iterate(index,pending.applied)){
+        if((++n&2047)===0&&performance.now()-started>budgetMs){expired=true;break;}
+        if(matches(row.path)){const key=row.path.replace(/\/$/,'')||'/';if(!found.has(key)||row.path.endsWith('/'))found.set(key,row.path);}
+      }
+    }
+    const exact=live.query(tables.map(t=>'SELECT present,revision FROM '+t+' WHERE scope=? AND path=?').join(' UNION ALL ')+' ORDER BY revision DESC LIMIT 1');
+    const layers=journalTables(live);
+    const barrier=live.query(layers.map(t=>'SELECT revision FROM '+t+' WHERE scope=? AND path=?'+(t==='tree_barriers'?'':' AND tree=1')).join(' UNION ALL ')+' ORDER BY revision DESC LIMIT 1');
+    const cutoffs=new Map<string,number>();
+    const cutoff=(p:string):number=>{
+      let value=cutoffs.get(p);
+      if(value===undefined){value=barrier.get(...layers.flatMap(()=>[index,p]))?.revision??-1;if(p!==path.dirname(p))value=Math.max(value,cutoff(path.dirname(p)));cutoffs.set(p,value);}
+      return value;
+    };
+    const verified:string[]=[],removed=new Set<string>();
+    for(const [clean,display] of found){
+      const own=exact.get(...tables.flatMap(()=>[index,clean]));
+      if(own?.present===0||cutoff(path.dirname(clean))>(own?.revision??pending.applied))continue;
+      verified.push(display);
+    }
+    // Prepared rows deleted (or whose subtree was replaced) after the lookup's last applied revision.
+    for(const p of basePaths){
+      const clean=p.replace(/\/$/,'')||'/',own=exact.get(...tables.flatMap(()=>[index,clean]));
+      if(own?.present===0||cutoff(path.dirname(clean))>(own?.revision??pending.applied))removed.add(clean);
+    }
+    return {fresh:verified,removed};
+  }finally{live.close();}
+}
+/** Merge verified recent journal matches into one page of the (older) prepared lookup.
+ * First page only; later pages stay on the prepared snapshot and say so. */
+export function overlayPending(index:string,pq:ParsedQuery,limit:number,offset:number,base:any,pending:PendingSearch) {
+  if(!base)return base;
+  const behind=Math.max(0,pending.target-pending.applied);
+  const note=`Fast lookup is ${behind} journal revisions behind and is catching up in the background. Recent changes are merged from the journal; older pending changes appear after catch-up.`;
+  const warnings=[...(base.warnings||[]),note];
+  if(offset>0)return {...base,complete:false,warnings};
+  let fresh:string[],removed:Set<string>;
+  try{({fresh,removed}=recentJournalMatches(index,pq,pending,(base.properties||[]).map((r:any)=>r.path)));}catch(e){return {...base,complete:false,warnings:[...warnings,'Recent journal merge failed: '+String(e.message).slice(0,200)]};}
+  const props=new Map<string,any>();
+  for(const row of (base.properties||[])){const key=row.path.replace(/\/$/,'')||'/';if(!removed.has(key))props.set(key,row);}
+  let added=0;
+  const minTime=pq.dmFilter?Date.now()-pq.dmFilter.days*86400000:undefined;
+  for(const p of fresh){
+    const key=p.replace(/\/$/,'')||'/';let row:any;
+    try{const stat=fs.statSync(key);row={path:stat.isDirectory()&&!p.endsWith('/')?p+'/':p,size:stat.size,mtime:stat.mtimeMs,dir:Number(stat.isDirectory())};}
+    catch(e){if(!['ENOENT','ENOTDIR','EPERM','EACCES','ELOOP'].includes(e.code))throw e;continue;}
+    if(pq.sizeFilter){
+      const f=pq.sizeFilter,v=row.size;
+      const ok=f.op==='range'?v>=f.bytes&&v<=(f.maxBytes??Infinity):f.op==='<'?v<f.bytes:f.op==='>'?v>f.bytes:f.op==='<='?v<=f.bytes:f.op==='>='?v>=f.bytes:v===f.bytes;
+      if(!ok)continue;
+    }
+    if(minTime!==undefined&&row.mtime<minTime)continue;
+    if(!props.has(key))added++;
+    props.set(key,row);
+  }
+  if(!added&&!fresh.length&&!removed.size)return {...base,complete:false,warnings};
+  const rows=[...props.values()];
+  const sort=pq.sort,time=(r:any)=>r.mtime??-Infinity;
+  let ordered:any[];
+  if(sort==='new')ordered=rows.sort((a,b)=>time(b)-time(a)||(a.path<b.path?-1:1));
+  else if(sort==='old')ordered=rows.sort((a,b)=>(a.mtime??Infinity)-(b.mtime??Infinity)||(a.path<b.path?-1:1));
+  else if(sort==='big')ordered=rows.sort((a,b)=>(b.size??-1)-(a.size??-1)||(a.path<b.path?-1:1));
+  else if(sort==='small')ordered=rows.sort((a,b)=>(a.size??Infinity)-(b.size??Infinity)||(a.path<b.path?-1:1));
+  else {
+    const heap=new PageHeap(limit,sort,(!sort&&pq.smart)||sort==='relevance'?pq:undefined),byPath=new Map(rows.map(r=>[r.path,r]));
+    for(const r of rows)heap.add(r.path);
+    ordered=heap.page(0).map(p=>byPath.get(p)!);
+  }
+  const page=ordered.slice(0,limit);
+  const matched=base.coverage?.matched;
+  return {...base,paths:page.map(r=>r.path),properties:page,complete:false,
+    nextOffset:matched!=null&&page.length<matched+added?page.length:base.nextOffset,
+    coverage:{...base.coverage,matched:matched!=null?Math.max(0,matched+added-removed.size):matched},
+    snapshotId:base.snapshotId+':overlay:'+pending.target,warnings};
 }
 
 class PageHeap {

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 const [cli,output,mode='check']=process.argv.slice(2);
 if(!cli||!output)throw new Error('Usage: bench-cancel.ts cli output [record|check]');
 const dir=mkdtempSync(path.join(tmpdir(),'fe-cancel-')),socket=path.join(dir,'s.sock');
-const files=['index-everything.txt','search-everything.sqlite'].map(f=>path.join(process.env.FE_DATA_DIR||path.join(process.env.HOME!,'.cache/hypersearch'),f));
+const files=['index-everything.txt','search-everything.sqlite'].map(f=>path.join(process.env.FE_DATA_DIR||path.join(process.env.HOME!,'.cache/findeverything'),f));
 const stamps=()=>files.map(f=>{const s=statSync(f);return [s.mtimeMs,s.size]});
 const before=stamps(),samples:any[]=[];let log='';
 const service=spawn(cli,['serve','--socket',socket],{stdio:['ignore','ignore','pipe']});service.stderr!.on('data',d=>log+=d);

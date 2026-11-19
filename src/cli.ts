@@ -15,8 +15,10 @@ import { indexSounds, closeSoundWorker } from "./semantic";
 import { runtimeDir, semanticStatus } from "./semantic-worker";
 import { startLive } from "./live";
 import { serveLiveWorker } from './live-process';
+import {directoryListingChild,retryCommand} from './targeted-rescan';
 import {journalStatus,requestJournalMerge} from './journal-status';
 import {compactIndex,compactionStatus,reconcileIndex} from './compaction';
+import {catchUpRecent} from './catch-up';
 import { prepareSearch, indexProperties, searchIndexStatus } from './path-search';
 import {combineIndexes} from './combine';
 import {changeFavorites} from './file-filters';
@@ -42,7 +44,7 @@ interface Flags {
   limit: number; json: boolean; nul: boolean; tui: boolean; fresh: boolean; progress: boolean;
   replace: boolean; names: boolean; port: number; interval: number; help: boolean; version: boolean;
   model?:string;python?:string;ocr?:boolean;ocrPages?:number;literal?:boolean;
-  socket?: string; snapshot: boolean; maxFiles: number; seconds: number; kind: string; idleSeconds: number; offset: number; parentBound: boolean; query: string; live?: boolean; liveIndexes: string[]; rows:number;sources:string[];
+  socket?: string; snapshot: boolean; maxFiles: number; seconds: number; kind: string; idleSeconds: number; offset: number; parentBound: boolean; query: string; live?: boolean; liveIndexes: string[]; rows:number;sources:string[];under:string[];
 }
 function numeric(value: string, name: string, min: number, max: number): number {
   const n = Number(value);
@@ -51,7 +53,7 @@ function numeric(value: string, name: string, min: number, max: number): number 
 }
 function parseFlags(argv: string[]): { pos: string[]; flags: Flags } {
   const flags: Flags = { paths: [], opts: {}, limit: 300, json: false, nul: false, tui: false, fresh: false,
-    progress: false, replace: false, names: false, port: 39217, interval: 1, help: false, version: false, snapshot: false, maxFiles: 500, seconds: 60, kind: "audio", idleSeconds: 300, offset: 0, parentBound: false, query: "",liveIndexes:[],rows:10000000,sources:[] };
+    progress: false, replace: false, names: false, port: 39217, interval: 1, help: false, version: false, snapshot: false, maxFiles: 500, seconds: 60, kind: "audio", idleSeconds: 300, offset: 0, parentBound: false, query: "",liveIndexes:[],rows:10000000,sources:[],under:[] };
   const pos: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -60,6 +62,7 @@ function parseFlags(argv: string[]): { pos: string[]; flags: Flags } {
       case "--": pos.push(...argv.slice(i + 1)); i = argv.length; break;
       case "--scope": case "--index": case "-s": flags.scope = value(); break;
       case "--path": flags.paths.push(value()); break;
+      case "--under": flags.under.push(value()); break;
       case "--name": flags.name = value(); break;
       case "--limit": case "-n": flags.limit = numeric(value(), a, 1, 1000); if (!Number.isInteger(flags.limit)) throw new Error("Limit must be an integer"); break;
       case "--max-age": flags.opts.indexMaxAgeMinutes = String(numeric(value(), a, 1, 10080)); break;
@@ -170,8 +173,8 @@ const HELP = `fe — Find Everything ${VERSION}
   --help, -h | --version, -v
 
 Examples:
-  fe index ~/BASE/projects/hypersearch --name hypersearch --preset project
-  fe search 'engine ext:ts' --index hypersearch --json
+  fe index ~/BASE/projects/findeverything --name findeverything --preset project
+  fe search 'engine ext:ts' --index findeverything --json
   fe search 'invoice ext:pdf' --path ~/Documents/Invoices
 
   fe instantfind setup --model PATH --python PATH   reuse a pinned local Gemma model
@@ -182,7 +185,9 @@ Path indexes store names and paths; fe content index explicitly prepares local d
   fe content index|status|clear --index NAME [--ocr --ocr-pages 32] [--max-files 500 --seconds 60] [--json]
   fe compact [status] --index NAME --rows 1000000 --seconds 30   resume saved-change merge
   fe journal [merge] --index NAME                           inspect counts or request a live merge
+  fe retries [import FD-DIAGNOSTICS] --index NAME            inspect or seed directory recovery
   fe reconcile --index NAME                                 explicitly scan configured roots
+  fe catch-up [2d|12h|90m] [--under DIR]... --index NAME    journal files changed in a window (repairs dropped events, no rescan)
   fe search 'content:"quarterly revenue" ext:pdf' --index NAME --json
 Text/code, extractable PDFs and macOS Office/RTF are supported within reported limits. Local OCR is explicit with --ocr.
 `;
@@ -296,6 +301,7 @@ async function main(): Promise<void> {
   const [cmd, ...rest] = pos;
   if (flags.help || cmd === "help") return void console.log(HELP);
   switch (cmd) {
+    case '_directory-list':return directoryListingChild(rest[0]);
     case '_search-worker':return serveSearchWorker();
     case '_live-worker':return serveLiveWorker(JSON.parse(rest[0]??'null'));
     case 'learn': {
@@ -328,8 +334,14 @@ async function main(): Promise<void> {
       const normalizedQuery=normalizeQuery(flags.literal?'literal:'+JSON.stringify(query):query),parsed=parseQuery(normalizedQuery);
       console.log(JSON.stringify({query,normalizedQuery,index:scope,matching:{case:parsed.matchCase===undefined?'smart':parsed.matchCase?'sensitive':'insensitive',wholeWord:parsed.wholeWord??false,terms:parsed.fuzzy,constraints:parsed.constraints},visibility:{smart:parsed.smart??false,omitted:parsed.omit??[],favoritesOnly:parsed.favorites!==undefined},snapshot:indexStatus().find(s=>s.name===scope)??null,lookup:searchIndexStatus(scope,false),notes:['Reads saved index metadata; does not scan folders or execute a search.','Explicit size/date filters need known cached properties.','Index warnings remain evidence of incomplete coverage.']}));return;
     }
+    case 'retries':{const {scope}=selection(flags);console.log(JSON.stringify(retryCommand(scope,rest)));return;}
     case 'journal':{if(rest.length>1||(rest.length&&rest[0]!=='merge'))throw new Error('Usage: fe journal [merge] --index NAME');const {scope}=selection(flags);console.log(JSON.stringify(rest.length?requestJournalMerge(scope):journalStatus(scope)));return;}
     case 'compact':{if(rest.length>1||(rest.length&&rest[0]!=='status'))throw new Error('Usage: fe compact [status] --index NAME');const {scope}=selection(flags);console.log(JSON.stringify(rest[0]==='status'?compactionStatus(scope):await compactIndex(scope,flags.seconds,flags.rows)));return;}
+    case 'catch-up':{
+      const {scope}=selection(flags),m=/^(\d+(?:\.\d+)?)([mhd])$/.exec(rest[0]||'2d');
+      if(!m||rest.length>1)throw new Error('Usage: fe catch-up [2d|12h|90m] --index NAME');
+      console.log(JSON.stringify(await catchUpRecent(scope,Number(m[1])*({m:60,h:3600,d:86400} as Record<string,number>)[m[2]],flags.under)));return;
+    }
     case 'reconcile':{const {scope}=selection(flags);console.log(JSON.stringify(await reconcileIndex(scope)));return;}
     case 'combine': {if(!flags.name)throw new Error('Use fe combine --name everything');console.log(JSON.stringify(await combineIndexes(flags.name,flags.sources,flags.replace,flags.seconds)));return;}
     case 'prepare': case 'properties': {

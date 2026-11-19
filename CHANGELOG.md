@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Rename the legacy `hypersearch` name to `findeverything`: data directory `~/.cache/findeverything` (override with `FE_DATA_DIR`), socket path, maintenance scope name and script defaults. Move an existing `~/.cache/hypersearch` there and leave a symlink at the old name so older installs keep working.
+- Final searches no longer wait for a long journal backlog. The lookup applies a time-bounded slice, then answers from the prepared lookup plus verified recent journal changes (including deletions) and reports that it is catching up. Multi-term and `sort:new/old/big/small` queries previously hit the 12-second reader limit and showed no matches.
+- The live service drains a lagging lookup in short background slices instead of one unbounded synchronous sync after every event batch.
+- Add `fe catch-up [2d|12h|90m] --index NAME`: journal files changed within a window to repair paths missed through dropped filesystem events, without a full rescan.
+
+## 0.3.48 — 2026-11-14
+
+- Retry localized filesystem gaps and CloudStorage timeouts through the active watcher. Failed listings retain their previous search results.
+- Check the paths in a media refresh batch against the journal by primary key. This avoids loading all pending paths into memory.
+- Merge nearby paths in the same transaction to reduce journal writes. Selective filename searches can read the prepared index and recent changes together.
+
 ## 0.3.47 — 2026-11-14
 
 - Speed up exact file-property counts on sparse indexes in `fe status`.

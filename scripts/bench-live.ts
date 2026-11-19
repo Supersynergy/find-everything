@@ -36,7 +36,7 @@ async function probe(socket:string,token:string,label:string,route:string,timeou
 }
 if(process.argv[2]==='--installed'){
   const output=path.resolve(process.argv[3]??'.measure/installed-baseline.json');
-  const socket='/Users/master/.cache/hypersearch/run/search.sock',descriptor=socket+'.json';
+  const socket='/Users/master/.cache/findeverything/run/search.sock',descriptor=socket+'.json';
   const stat=fs.lstatSync(descriptor);assert.equal(stat.uid,process.getuid!());assert.equal(stat.mode&0o077,0);
   const info=JSON.parse(fs.readFileSync(descriptor,'utf8')) as {pid:number;ownerPid:number;version:string;token:string};
   const ps=()=>execFileSync('ps',['-p',String(info.pid),'-o','pid=,ppid=,etime=,time=,pcpu=,rss='],{encoding:'utf8'}).trim();

@@ -9,7 +9,7 @@ UID_NUM="$(id -u)"
 DAEMON_LABEL="com.supersynergy.fe-daemon"
 REFRESH_LABEL="de.supersynergy.fe-refresh"
 PATH_VALUE="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-CACHE="$HOME/.cache/hypersearch"
+CACHE="$HOME/.cache/findeverything"
 CLI="${FE_CLI:-$HOME/.local/bin/fe}"
 
 mkdir -p "$AGENTS" "$CACHE"
