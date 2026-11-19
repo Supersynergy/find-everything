@@ -12,7 +12,9 @@ Die erste Einrichtung benötigt einen lokalen ONNX-Gemma-Q4-Export und eine
 Python-Umgebung mit `numpy` und `onnxruntime`. Die Einrichtung erstellt aus dem
 gepinnten Tokenizer eine private SQLite-Tabelle für Vokabular und BPE-Regeln.
 Zusätzlich trennt sie die große Token-Tabelle vom Modellgraphen. Bei der Inferenz
-werden nur benötigte Zeilen eingelesen und die Speicherabbildungen sofort geschlossen.
+werden nur benötigte quantisierte Token-Zeilen mit direkten Dateizugriffen gelesen.
+Der Worker hält maximal 64 Passage-Vektoren, 1.024 BPE-Merge-Einträge und einen
+128-KiB-SQLite-Seitencache; Modell und Dokumentvektoren bleiben kompatibel.
 Bereits eingerichtete alte Modelle funktionieren weiter; erneutes `setup` aktiviert
 die sparsame Variante. Die Modellgewichte und vorhandenen Dokumentvektoren bleiben
 kompatibel. Es wird nichts trainiert.
@@ -147,3 +149,71 @@ Rohdaten, eingefrorene Aufgaben, Quellen-Hashes und Grenzen stehen unter
 Die Änderungen liegen im Branch `feat/instantfind`, zusammengeführt mit 0.3.41.
 Der Messbericht unterscheidet den ursprünglichen Blindtest von der anschließenden
 Integrationskontrolle.
+
+
+## Schnellere Passageprüfung bei gleichem Ranking
+
+Eine weitere Optimierung liest Token-Gewichte direkt per `pread`, statt sie für
+jede Passage neu in den Speicher einzublenden. Ein auf 64 Einträge begrenzter
+Cache hält exakt wiederverwendbare Passage-Vektoren (192 KiB plus Textschlüssel).
+Quellstand, Dateifilter und Änderungsprüfungen werden weiterhin je Suche geprüft.
+Die BPE-Caches sind kleiner; ein Cache-Miss verändert nur die Zahl der Lesezugriffe.
+
+Nach einem ersten 40-Fragen-Test wurden ausschließlich Speichergrenzen angepasst.
+Ein zusätzlicher, separat eingefrorener Blindtest mit 24 neuen DE/EN-Fragen auf
+PDF-, Office- und Projektdateien lieferte identische vollständige Top-20-Listen:
+21/24 Ersttreffer, 23/24 Top-3 und 24/24 Top-20. Median 423 → 295 ms, konservativ
+summierter Backend-Spitzen-RAM 187 → 179 MiB. Die ersten 40 Fragen behalten ebenfalls
+ihre vollständigen Ergebnislisten. Dies ist ein Laufzeitgewinn, kein weiterer
+Trefferquotengewinn. Paare teilen ein Zieldokument; keine Zufallsstichprobe.
+
+Methoden, verworfene Varianten und Rohdaten:
+`/Users/master/BASE/data/fe-instantfind-efficient-20261113/REPORT.md`.
+
+
+## Aktueller lokaler Stand: 14. November 2026
+
+Die Optimierung ist mit 0.3.48 zusammengeführt und lokal installiert. Der Index
+`instantfind-projects` ist wieder bereit (36 Dokumente, 184 Abschnitte). Im App-Suchfeld
+den Index wählen und beispielsweise `meaning:"Welche Implementierung liest Text aus Dokumenten?" ext:ts`
+eingeben. Deutsche und englische Suche, Tastaturwahl und Dateivorschau wurden in
+der sichtbaren App geprüft.
+
+Der aktuelle Worker liest Gewichtszeilen direkt und hält höchstens 512 unveränderliche
+Token-Zeilen vor. Tokenizer-Grenzen: 512 KiB SQLite, 4.096 BPE-Merges. Die bestehende
+versionierte TS-Wiederverwendung für Query-/Passage-Vektoren bleibt erhalten; es gibt
+keinen zweiten Python-Passage-Cache. Modell, Ranking und Dokumentvektoren bleiben kompatibel.
+
+Der aktuelle 64-Fragen-Vergleich auf 489 lesbaren Echtdateien behält 59 Ersttreffer,
+62 Top-3 und 64 Top-20. Median 446 → 393 ms, Backend-Spitzensumme 198 → 188 MiB.
+Beim kleinen Projektset bleiben 13/16 Ersttreffer und 16/16 Top-20; die unverbundenen
+Einzellauf-Mediane liegen beide bei etwa 104 ms. Ein zeitlich verschachtelter Test
+mit Produktionsreadern lag bei 229 → 177 ms. Diese Messwege getrennt halten.
+
+Der gesamte laufende App-Prozessbaum enthält außerdem globale Datei-/Medienwartung:
+zuletzt rund 719 MiB RSS-Summe, zuvor unter Last 1,8 GiB. Das ist kein eindeutiger
+physischer Speicherwert. Die 188 MiB sind ausschließlich der isolierte Dokument-Suchvergleich.
+Details, Grenzen, unabhängige Review und Rückbau:
+`/Users/master/BASE/data/fe-instantfind-app-20261114/REPORT.md`.
+
+### Speicher der gesamten App
+
+Der lokale Speicher-Slice begrenzt vorbereitete Dateisuch-Reader auf 8 MiB SQLite-
+Seitencache und 16 MiB Mapping pro Verbindung. Der vorhandene native Event-Helfer
+übernimmt die Prozesswache; ältere Helfer behalten die bisherige Rückfallroute.
+Nach zwei Sekunden ohne Arbeit werden unbenutzte JS-/SQLite-Arbeitspuffer freigegeben.
+Modell, Vektorcaches, Dateiwächter und Journal bleiben erhalten.
+
+Kontrollierter Dienstvergleich: 409 → 386 MiB RSS-Summe, 188 → 174 MiB physischer
+Footprint, alle 80 Ergebnislisten samt Folgeseiten gleich. Die gesamte App lag nach
+Neustart und Vergleichsanfragen bei 395 MiB RSS (vorher 744 MiB im älteren Prozessbaum);
+unter 2.048 Dateiereignissen maximal 434 MiB beobachtet. Der Neustart-/Cacheeffekt
+ist vom kleineren kontrollierten Codegewinn zu unterscheiden. Kein harter RAM-Deckel.
+Neue DE/EN-Fragen: unverändert 8/12 Top20; vier Ziele fehlen im gewählten Quellordner.
+Leerlaufprüfung, Einschränkungen und vollständige Belege:
+`/Users/master/BASE/data/fe-app-memory-20261114/REPORT.md`.
+
+Der abschließende reale Leerlauftest dauerte 11 Minuten 48 Sekunden ohne Suchanfragen.
+Die erste neue Frage brauchte 71 ms, Modell und Reader blieben erhalten. Danach lag
+die gesamte App bei 461 MiB RSS-Summe bzw. 241 MiB physischem Footprint. Dies ist der
+spätere Messwert; der 395-MiB-Wert direkt nach Neustart ist kein dauerhafter Deckel.

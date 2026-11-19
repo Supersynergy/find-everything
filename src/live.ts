@@ -18,7 +18,7 @@ function excluded(p:string,root:string,patterns:string[]) {
   const relative=path.relative(root,p),parts=relative.split(path.sep);
   return patterns.some(e=>e.startsWith('/') ? relative===e.slice(1)||relative.startsWith(e.slice(1)+'/') : new Bun.Glob(e).match(relative)||parts.some(part=>new Bun.Glob(e).match(part)));
 }
-declare const Bun: { Glob: new (pattern: string) => { match(path: string): boolean } };
+declare const Bun: { Glob: new (pattern: string) => { match(path: string): boolean }; gc(force:boolean):number };
 const helper = () => process.env.FE_EVENTS_HELPER || path.join(HOME,"Applications/Find Everything.app/Contents/Helpers/fe-events");
 type Event = { path: string; flags: number; scopes?:string[] };
 
@@ -39,6 +39,16 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
   const cursorSavedAt = new Map<string,number>();
   const threshold=liveMergeThreshold();
   let maintenance:ReturnType<typeof setTimeout>|undefined;
+  let relief:ReturnType<typeof setTimeout>|undefined;
+  function releaseIdleMemory(){
+    clearTimeout(relief);
+    relief=setTimeout(()=>{
+      relief=undefined;
+      if(stopped||running||recovering||queue.size||mergeScopes.size)return;
+      // Release scratch pages after work, preserving the journal, watcher and cursors.
+      db.exec('PRAGMA shrink_memory');Bun.gc(true);
+    },2000);relief.unref();
+  }
   const mergeScopes=new Set<string>();
   function scheduleMerge(wait=25){
     if(stopped||maintenance||!mergeScopes.size)return;
@@ -113,7 +123,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
     }
   }
   const queue = new Map<string, { uuid?: string; cursor?: string; gap?: string; events: Map<string,Event> }>();
-  const stop = () => { if (stopped) return; stopped = true; clearTimeout(timer); clearTimeout(jobsTimer); clearTimeout(maintenance); clearInterval(discovery); clearInterval(retryTimer); clearInterval(drainTimer); child?.kill("SIGKILL"); lines?.close(); catalogWatch?.close(); indexWatch?.close(); if (!running&&!recovering) { db.close(); release(); } };
+  const stop = () => { if (stopped) return; stopped = true; clearTimeout(timer); clearTimeout(jobsTimer); clearTimeout(maintenance); clearTimeout(relief); clearInterval(discovery); clearInterval(retryTimer); clearInterval(drainTimer); child?.kill("SIGKILL"); lines?.close(); catalogWatch?.close(); indexWatch?.close(); if (!running&&!recovering) { db.close(); release(); } };
   process.once("exit",stop);
   let catalogWatch: fs.FSWatcher, indexWatch: fs.FSWatcher;
   const problem = (name: string, text: string) => db.query("UPDATE scopes SET problem=? WHERE name=? AND (problem IS NULL OR problem<>?)").run(text,name,text);
@@ -145,6 +155,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
       if (stopped) { if(!recovering){db.close();release();} }
       else {
         scheduleFlush();
+        releaseIdleMemory();
         if (db.query("SELECT 1 FROM jobs WHERE failures<3 LIMIT 1").get()) jobsTimer = setTimeout(() => void jobs(),1000);
       }
     }
@@ -380,6 +391,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
         clearTimeout(jobsTimer);
         jobsTimer = setTimeout(() => void jobs(),delay);
         scheduleFlush();
+        releaseIdleMemory();
       }
     }
   }

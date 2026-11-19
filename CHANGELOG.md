@@ -6,6 +6,9 @@
 - Final searches no longer wait for a long journal backlog. The lookup applies a time-bounded slice, then answers from the prepared lookup plus verified recent journal changes (including deletions) and reports that it is catching up. Multi-term and `sort:new/old/big/small` queries previously hit the 12-second reader limit and showed no matches.
 - The live service drains a lagging lookup in short background slices instead of one unbounded synchronous sync after every event batch.
 - Add `fe catch-up [2d|12h|90m] --index NAME`: journal files changed within a window to repair paths missed through dropped filesystem events, without a full rescan.
+- Bound filename-reader memory, use the existing native helper for process guarding, and release idle scratch without unloading document models or stopping live indexing. Whole-app/DE-EN/freshness/idle evidence is in the local Instantfind report.
+
+- Integrate direct Q4 row reads, bounded immutable token-row reuse and balanced tokenizer caches with the current identity-checked passage cache. Refresh the document index and verify native app search, paired quality, latency and memory.
 
 ## 0.3.48 — 2026-11-14
 

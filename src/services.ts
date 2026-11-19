@@ -110,9 +110,11 @@ export async function serveSearchWorker(){
   if(process.env.FE_SEARCH_WORKER!=='1'||Number(process.env.FE_SEARCH_OWNER_PID)!==process.ppid)throw new Error('Search worker requires its owning service');
   const lines=createInterface({input:process.stdin,crlfDelay:Infinity});
   const ownerPid=process.ppid;
+  let relief:ReturnType<typeof setTimeout>|undefined;
   const owner=setInterval(()=>{try{if(process.ppid!==ownerPid)process.exit(0);process.kill(ownerPid,0)}catch{process.exit(0)}},1000);owner.unref();
   try {
     for await(const line of lines){
+      clearTimeout(relief);
       if(Buffer.byteLength(line)>32768)throw new Error('Search request exceeds limit');
       const request=JSON.parse(line);let reply:any;
       try {
@@ -123,8 +125,11 @@ export async function serveSearchWorker(){
       let body=JSON.stringify(reply)+'\n';
       if(Buffer.byteLength(body)>4*1024**2)body=JSON.stringify({id:request.id,error:'Search response exceeds 4 MiB'})+'\n';
       if(!process.stdout.write(body))await new Promise<void>(resolve=>process.stdout.once('drain',resolve));
+      // Collect unreachable request scratch after a quiet interval. Keep model,
+      // vectors and prepared readers alive so idle use does not become a cold start.
+      relief=setTimeout(()=>{(globalThis as typeof globalThis&{Bun:{gc(force:boolean):number}}).Bun.gc(true);},2000);relief.unref();
     }
-  }finally{clearInterval(owner);closeSoundWorker();instantEncoder.close();}
+  }finally{clearTimeout(relief);clearInterval(owner);closeSoundWorker();instantEncoder.close();}
 }
 
 function equalToken(actual: string, expected: string): boolean {
