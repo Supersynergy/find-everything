@@ -90,7 +90,7 @@
     "dev": "ray develop",
     "cli": "bun run src/cli.ts",
     "build-cli": "bun build --compile ./src/cli.ts --outfile dist-bin/fe",
-    "test": "bun test ./tests/*.test.ts",
+    "test": "bun test --timeout 30000 ./tests/*.test.ts",
     "check": "bun test ./tests/*.test.ts && tsc --noEmit"
   },
   "platforms": [

@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
-test('explicit Vision OCR indexes scanned PDF pages and images with provenance; budgets and stale files remain visible',()=>{
+// The OCR acceptance tools (.acceptance/ocr-fixtures, fe-content-probe) are local build artifacts, not tracked files.
+const tools=['.acceptance/ocr-fixtures','.acceptance/fe-content-probe'].every(f=>fs.existsSync(path.resolve(f)));
+(tools?test:test.skip)('explicit Vision OCR indexes scanned PDF pages and images with provenance; budgets and stale files remain visible',()=>{
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-ocr-'))),root=path.join(dir,'files');fs.mkdirSync(root);
   const env={...process.env,FE_DATA_DIR:path.join(dir,'data'),FE_CONFIG_DIR:path.join(dir,'config'),FE_CONTENT_HELPER:path.resolve('.acceptance/fe-content-probe')};
   const run=(...args:string[])=>JSON.parse(execFileSync(process.execPath,[path.resolve('src/cli.ts'),...args,'--json'],{env,encoding:'utf8',timeout:40000}));
