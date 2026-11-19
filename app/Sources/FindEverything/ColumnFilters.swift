@@ -60,9 +60,8 @@ struct ResultFiltersView: View {
           Toggle("All indexed files",isOn:Binding(get:{SearchQueryOptions.value("view",in:m.query)=="all"},set:{m.setQueryOption("view",$0 ? "all" : nil)})).help("Override visibility preferences for this query")
           Spacer(minLength:0)
         }.font(.caption)
-      }.font(.system(size:12)).foregroundStyle(palette.text).padding(.horizontal,14).padding(.vertical,8)
-        .background(palette.surface)
-      Divider()
+      }.font(.system(size:12)).foregroundStyle(palette.text).padding(.horizontal,14).padding(.vertical,10)
+        .frame(width:560).background(palette.surface)
     }
   }
 }

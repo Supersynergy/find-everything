@@ -92,7 +92,7 @@ enum ResultColumn: String, CaseIterable, Identifiable {
     case .path:return [("A → Z","path"),("Z → A","path-desc")]
     case .size:return [("Smallest first","small"),("Largest first","big")]
     case .modified:return [("Newest first","new"),("Oldest first","old")]
-    case .type:return []
+    case .type:return [("A → Z","type"),("Z → A","type-desc")]
     }
   }
   var presets:[(String,String)] {
