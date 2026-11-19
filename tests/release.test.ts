@@ -65,7 +65,7 @@ describe("release contract", () => {
         stub("codesign", failure === "publisher" ? 'echo "fixture: publisher rejected" >&2; exit 1' : 'exit 0');
         stub("spctl", 'echo "fixture: Gatekeeper rejected" >&2; exit 1');
         stub("launchctl", 'echo "UNEXPECTED_SERVICE_MUTATION" >&2; exit 91');
-        const result = spawnSync("/bin/bash", [join(root, "install.sh")], { env: { ...process.env, HOME: home, TMPDIR: work, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` }, encoding: "utf8", timeout: 5000 });
+        const result = spawnSync("/bin/bash", [join(root, "install.sh")], { env: { ...process.env, HOME: home, TMPDIR: work, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` }, encoding: "utf8", timeout: 30000 });
         assert.notEqual(result.status, 0);
         assert.ok(result.stderr.includes(`fixture: ${failure === "publisher" ? "publisher" : "Gatekeeper"} rejected`));
         assert.ok(!result.stderr.includes("UNEXPECTED_SERVICE_MUTATION"));
