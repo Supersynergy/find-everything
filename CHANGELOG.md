@@ -1,3 +1,9 @@
+## 0.3.49
+
+- Verify small filename result sets on demand, including newly created files and current date/size. Background indexing can remain in standby.
+- Prefer macOS applications for matching typed names without overriding explicit sort order.
+- Give scheduled indexing more time to start under load without extending the standby window.
+
 # Changelog
 
 ## Unreleased

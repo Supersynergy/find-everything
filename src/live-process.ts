@@ -27,7 +27,11 @@ export function startLiveProcess(names?:string[],onFailure:()=>void=()=>{}):Prom
       child.stdin?.destroy();
     };
     const fail=(error:Error)=>{if(!ready)reject(error);else console.error('fe: live worker stopped: '+error.message);stop();if(ready)onFailure();};
-    const timeout=setTimeout(()=>fail(new Error('Live worker startup exceeded 10 seconds')),10000);
+    // A scheduled standby window still has a separate hard outer deadline.
+    // Allow boot to survive a short system-load spike without changing the
+    // interactive service's startup budget.
+    const startupSeconds=process.env.FE_LIVE_STANDBY==='1'?25:10;
+    const timeout=setTimeout(()=>fail(new Error(`Live worker startup exceeded ${startupSeconds} seconds`)),startupSeconds*1000);
     process.once('exit',stop);
     child.once('error',fail);
     child.once('spawn',()=>{

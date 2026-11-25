@@ -11,6 +11,7 @@ async function runWindow(cli: string, seconds: number): Promise<void> {
   try {
     const child = spawn(cli, ["serve", "--live", "--parent", "--socket", socket], {
       stdio: ["ignore", "ignore", "pipe"],
+      env: {...process.env, FE_LIVE_STANDBY: "1"},
     });
     let log = "";
     let stopping = false, cancelled = false, ready = false, forced = false;

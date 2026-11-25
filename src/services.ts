@@ -16,13 +16,14 @@ import {SearchProcess,SearchWork,searchedCacheKey} from './search-process';
 import {SearchCache,preparedFileStamp} from './search-cache';
 import {learnedSelections,learningFile} from './search-learning';
 import {learningContext} from './search-ranking';
+import {filenameNeedle,verifiedFilenamePage,FILENAME_COHORT_LIMIT} from './fresh-filename';
 import {createInterface} from 'node:readline';
 import {searchContents,contentPath} from './content-search';
 import {searchMeaning,meaningPath} from './instantfind';
 import {instantEncoder} from './instantfind-worker';
 
 const FINAL_SYNC_BUDGET_MS=Number(process.env.FE_FINAL_SYNC_BUDGET_MS)>0?Number(process.env.FE_FINAL_SYNC_BUDGET_MS):3000;
-export const VERSION = "0.3.48";
+export const VERSION = "0.3.49";
 function learningStamp(){try{const s=fs.statSync(learningFile());return `${s.mtimeMs}:${s.size}:${Math.floor(Date.now()/3600000)}`;}catch(e){if(e.code==='ENOENT')return 'none';throw e;}}
 
 /** Adds the watcher and age envelope. It stays separate from the snapshot body so a
@@ -43,15 +44,16 @@ export async function searchFiles(query: string, index = defaultIndex(), limit =
 }
 
 /** The snapshot body without the envelope; the service adds it per request. */
-export async function searchRaw(query: string, index = defaultIndex(), limit = 300, options: EngineOpts = {}, fresh = false, snapshot = false, offset = 0, synchronize = true,preview=false) {
-  return searchSnapshot(query,index,limit,options,fresh,snapshot,offset,synchronize,preview);
+export async function searchRaw(query: string, index = defaultIndex(), limit = 300, options: EngineOpts = {}, fresh = false, snapshot = false, offset = 0, synchronize = true,preview=false,verifyFilename=false) {
+  return searchSnapshot(query,index,limit,options,fresh,snapshot,offset,synchronize,preview,verifyFilename);
 }
-async function searchSnapshot(query: string, index: string, limit: number, options: EngineOpts, fresh: boolean, snapshot: boolean, offset: number, synchronize:boolean,preview:boolean) {
+async function searchSnapshot(query: string, index: string, limit: number, options: EngineOpts, fresh: boolean, snapshot: boolean, offset: number, synchronize:boolean,preview:boolean,verifyFilename:boolean) {
   if (typeof query !== "string" || query.length > 4096) throw new Error("Query must be a string of at most 4096 characters");
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("Limit must be an integer from 1 to 1000");
   if (!Number.isInteger(offset) || offset < 0 || offset > 100000000) throw new Error("Offset must be an integer from 0 to 100000000");
   const normalizedQuery = normalizeQuery(query);
   const parsed = parseQuery(normalizedQuery);
+  const filename=verifyFilename&&!preview?filenameNeedle(parsed):undefined;
   const learningWarnings:string[]=[];
   if(!parsed.semantic&&!parsed.meaning&&(parsed.smart&&!parsed.sort||parsed.sort==='relevance')&&parsed.learning!==false){try{parsed.learned=learnedSelections(learningContext(parsed),index,Math.floor(Date.now()/3600000)*3600000);}catch(e){learningWarnings.push(`Local learning unavailable: ${String(e.message).slice(0,200)}`);}}
   const opts = effectiveOptions(index, options);
@@ -75,12 +77,13 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
       return { query, normalizedQuery, index, ...media,snapshotId:media.snapshotId+':relevance-v1:'+learningStamp(),stale,
         warnings: [...media.warnings,...learningWarnings, ...(stale ? [`Path snapshot is old; refresh with fe index --index ${index}`] : [])], elapsedMs: Math.round(performance.now() - started) };
     }
-    let prepared:ReturnType<typeof searchPrepared>,acceleratorProblem:string|undefined;
+    let prepared:ReturnType<typeof searchPrepared>,pendingPage:ReturnType<typeof syncSearch>,acceleratorProblem:string|undefined;
     // A live writer can hold the accelerator for a moment. Retrying a lock beats
     // every fallback: the complete snapshot means reading the whole index file.
     for (let attempt=0;;attempt++) {
-      try {const selective=!preview&&canReadPendingLiteral(parsed,offset);
+      try {const selective=!filename&&!preview&&canReadPendingLiteral(parsed,offset);
         const interactive=(preview&&offset===0)||selective,pending=synchronize?syncSearch(index,interactive,interactive?0:FINAL_SYNC_BUDGET_MS):undefined;
+        pendingPage=pending;
         let page=pending&&(preview?pendingFilenamePage(index,parsed,limit,offset,pending):selective?exactPendingLiteral(index,parsed,limit,pending):undefined);
         if(preview&&pending&&page&&page.paths.length<limit&&canReadPendingLiteral(parsed,offset)){
           const verified=exactPendingLiteral(index,parsed,limit,pending,true);
@@ -100,7 +103,19 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
       }
     }
     if(!prepared&&normalizedQuery.trim()&&offset>100000)throw new Error(`Prepare fast lookup before requesting deeper pages: fe prepare --index ${index}`);
-    const result=prepared ?? (!normalizedQuery.trim() ? await browse(index,limit,offset) : await searchStreaming(index,parsed,limit,offset));
+    let result:any=prepared ?? (!normalizedQuery.trim() ? await browse(index,limit,offset) : await searchStreaming(index,parsed,limit,offset));
+    const matched=result.coverage.matched;
+    if(filename&&Number.isSafeInteger(matched)&&matched<=FILENAME_COHORT_LIMIT){
+      try{
+        let cohort=!offset&&result.paths.length===matched?result:undefined;
+        if(!cohort&&prepared){
+          cohort=searchPrepared(index,parsed,FILENAME_COHORT_LIMIT,0);
+          if(cohort&&pendingPage)cohort=overlayPending(index,parsed,FILENAME_COHORT_LIMIT,0,cohort,pendingPage);
+          if(cohort?.snapshotId!==result.snapshotId)cohort=undefined;
+        }
+        if(cohort)result=await verifiedFilenamePage(index,parsed,opts,cohort,filename,limit,offset)??result;
+      }catch{result={...result,warnings:[...result.warnings,'Recent filename verification unavailable; showing saved results.']};}
+    }
     const stale=Date.now()-fs.statSync(indexPathFor(index)).mtimeMs>Number(opts.indexMaxAgeMinutes)*60000;
     return {query,normalizedQuery,index,...result,snapshotId:result.snapshotId+':relevance-v1:'+learningStamp(),warnings:[...result.warnings,...learningWarnings,...(acceleratorProblem?[acceleratorProblem]:[])],stale,elapsedMs:Math.round(performance.now()-started)};
   }
@@ -119,7 +134,7 @@ export async function serveSearchWorker(){
       const request=JSON.parse(line);let reply:any;
       try {
         if(!Number.isSafeInteger(request.id)||!fs.existsSync(indexPathFor(request.index)))throw new Error('No saved index; create it explicitly before searching');
-        const data=await searchRaw(request.query,request.index,request.limit,{},false,true,request.offset,true,request.phase==='preview');
+        const data=await searchRaw(request.query,request.index,request.limit,{},false,true,request.offset,true,request.phase==='preview',true);
         reply={id:request.id,data,preparedStamp:data[preparedFileStamp]};
       }catch(e){reply={id:request.id,error:String(e.message).slice(0,1000)};}
       let body=JSON.stringify(reply)+'\n';
@@ -173,7 +188,9 @@ export function createApi(token: string, localSocket = false): http.Server & {ca
     if(work.phase&&work.phase!=='preview')throw new Error('Invalid search phase');
     const normalizedQuery=normalizeQuery(query);
     const started = performance.now();
-    const key=cacheContext(work).key,hit=cache.get(key);
+    // A finalized filename query can observe changes without an index revision.
+    const onDemand=!work.phase&&!!filenameNeedle(parseQuery(normalizedQuery));
+    const key=cacheContext(work).key,hit=onDemand?undefined:cache.get(key);
     if(hit)return {...presentSearch({...hit,query,normalizedQuery},index),elapsedMs:Math.round(performance.now()-started),cacheHit:true};
     const data = await reader.search(work,signal);
     const current=cacheContext(work),searched=data[searchedCacheKey];
@@ -181,7 +198,7 @@ export function createApi(token: string, localSocket = false): http.Server & {ca
     // The child can synchronize before reading. Bind that returned snapshot to
     // the current key only when all non-snapshot dependencies stayed unchanged.
     const bound=data.engine==='sqlite-trigram'&&prepared&&prepared.live===current.liveRevision&&data[preparedFileStamp]===current.preparedStamp&&data.snapshotId.startsWith(`${prepared.source}:${prepared.live}:${prepared.properties}:`);
-    if(data.engine!=='sqlite-journal'&&!data.snapshotId.includes(':pending:')&&!data.instantfind&&(bound&&searched&&JSON.parse(searched)[0]===current.dependencies||data.engine!=='sqlite-trigram'&&searched===current.key))cache.set(current.key,data);
+    if(!onDemand&&data.engine!=='sqlite-journal'&&!data.snapshotId.includes(':pending:')&&!data.instantfind&&(bound&&searched&&JSON.parse(searched)[0]===current.dependencies||data.engine!=='sqlite-trigram'&&searched===current.key))cache.set(current.key,data);
     return { ...presentSearch({...data,query,normalizedQuery},index), cacheHit: false };
   };
   const server = http.createServer(async (req, res) => {

@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 // Host acceptance against the installed, signed bundle, not a CI fixture binary.
 async function verifyInstalledJournal(): Promise<void> {
-  const cli = join(homedir(), "Applications/Find Everything.app/Contents/Helpers/fe");
+  const cli = process.env.FE_TEST_CLI ?? join(homedir(), "Applications/Find Everything.app/Contents/Helpers/fe");
   const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "fe-standby-test-")));
   const root = join(sandbox, "files"), cache = join(sandbox, "cache");
   const env = {
@@ -17,6 +17,7 @@ async function verifyInstalledJournal(): Promise<void> {
     FE_FAVORITES_FILE: join(sandbox, "pins.json"),
     FE_LEARNING_FILE: join(sandbox, "learning.json"),
     FE_EVENTS_HELPER: join(cli, "../fe-events"),
+    FE_INDEX_GUARDIAN: join(cli, "../fe-events"),
   };
   const run = (...args: string[]) => execFileSync(cli, args, { env, encoding: "utf8", timeout: 8000 });
   const journal = (sql: string): unknown => {
