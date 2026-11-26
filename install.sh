@@ -66,7 +66,8 @@ ln -s "$APP/Contents/Helpers/fe" "$HOME/.local/bin/.fe-release-$$"
 mv -f "$HOME/.local/bin/.fe-release-$$" "$CLI"
 mkdir -p "$(dirname "$AGENT")"
 /usr/libexec/PlistBuddy -c 'Clear dict' -c 'Add :Label string com.supersynergy.findeverything' \
-  -c 'Add :ProgramArguments array' -c "Add :ProgramArguments:0 string $APP/Contents/MacOS/FindEverything" \
+  -c 'Add :ProgramArguments array' -c 'Add :ProgramArguments:0 string /usr/bin/open' \
+  -c 'Add :ProgramArguments:1 string -gj' -c "Add :ProgramArguments:2 string $APP" \
   -c 'Add :RunAtLoad bool true' -c 'Add :ProcessType string Interactive' "$AGENT"
 launchctl bootstrap "gui/$(id -u)" "$AGENT"
 # Preserve any existing watcher and maintenance configuration; no implicit opt-in.

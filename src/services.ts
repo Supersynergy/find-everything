@@ -24,7 +24,7 @@ import {searchMeaning,meaningPath} from './instantfind';
 import {instantEncoder} from './instantfind-worker';
 
 const FINAL_SYNC_BUDGET_MS=Number(process.env.FE_FINAL_SYNC_BUDGET_MS)>0?Number(process.env.FE_FINAL_SYNC_BUDGET_MS):3000;
-export const VERSION = "0.3.50";
+export const VERSION = "0.3.51";
 function learningStamp(){try{const s=fs.statSync(learningFile());return `${s.mtimeMs}:${s.size}:${Math.floor(Date.now()/3600000)}`;}catch(e){if(e.code==='ENOENT')return 'none';throw e;}}
 
 /** Adds the watcher and age envelope. It stays separate from the snapshot body so a
@@ -159,7 +159,7 @@ function equalToken(actual: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function createApi(token: string, localSocket = false): http.Server & {canSyncSearch:()=>boolean} {
+export function createApi(token: string, localSocket = false, warmSearch = true): http.Server & {canSyncSearch:()=>boolean} {
   if (token.length < 32) throw new Error("FE_API_TOKEN must contain at least 32 characters");
   let active = 0;
   let refreshing=false;
@@ -183,7 +183,7 @@ export function createApi(token: string, localSocket = false): http.Server & {ca
     return {key,dependencies,prepared,liveRevision,preparedStamp:JSON.stringify(preparedStamp)};
   };
   const reader=new SearchProcess(undefined,undefined,work=>cacheContext(work).key);
-  reader.warm();
+  if(warmSearch)reader.warm();
   const cache = new SearchCache<Awaited<ReturnType<typeof searchRaw>>>();
   const cachedSearch = async (work:SearchWork,signal:AbortSignal) => {
     reader.advance(work);
@@ -269,7 +269,10 @@ export async function serveApi(port: number, socketPath?: string, idleSeconds = 
   // so a launchd KeepAlive job must not fight the running owner for live.sqlite.
   if (live && socketPath) await waitForSocketOwner(socketPath);
   const token = process.env.FE_API_TOKEN || randomBytes(32).toString("hex");
-  const server = createApi(token, !!socketPath);
+  // Periodic journal windows have their own socket and no interactive
+  // clients. Do not spend the startup budget warming a search worker.
+  const standby=live&&parentBound&&process.env.FE_LIVE_STANDBY==='1';
+  const server = createApi(token, !!socketPath, !standby);
   server.once("close", closeSoundWorker);
   let idleTimer: ReturnType<typeof setTimeout>;
   const resetIdle = () => { if (live) return; clearTimeout(idleTimer); idleTimer = setTimeout(() => server.close(), idleSeconds * 1000); idleTimer.unref(); };

@@ -88,10 +88,12 @@ try{
   timings.push({phase:'continuous-events-first-feedback',ms:await until(async()=> (await search('storm-only')).paths.length===1,'continuous events',900)});
   const stable=fingerprint(liveFile);await sleep(800);assert.deepEqual(fingerprint(liveFile),stable,'duplicate path events must not rewrite identical deltas');
   await stop();
-  // Inject a documented FSEvents gap through the real consumer, never a rescan.
+  // UserDropped (2) models journal loss. MustScanSubDirs (1) alone is
+  // a coalesced-directory rescan hint, not lost event history.
   const gapHelper=path.join(dir,'gap-helper');
-  writeFileSync(gapHelper,`#!${process.execPath}\nlet s='';for await(const c of process.stdin)s+=c;const{roots}=JSON.parse(s);for(const r of roots){console.log(JSON.stringify({root:r.path,ready:true}));console.log(JSON.stringify({root:r.path,events:[{path:r.path,flags:1}],cursor:'999',uuid:'test'}));}setInterval(()=>{},1000);\n`,{mode:0o700});
+  writeFileSync(gapHelper,`#!${process.execPath}\nlet s='';for await(const c of process.stdin)s+=c;const{roots}=JSON.parse(s);for(const r of roots){console.log(JSON.stringify({root:r.path,ready:true}));console.log(JSON.stringify({root:r.path,events:[{path:r.path,flags:2}],cursor:'999',uuid:'test'}));}setInterval(()=>{},1000);\n`,{mode:0o700});
   env.FE_EVENTS_HELPER=gapHelper;await start();
+  await until(async()=>/journal gap/.test((await get('/v1/updates?index=demo')).problem??''),'reported FSEvents journal gap');
   const gap=await get('/v1/updates?index=demo');assert.match(gap.problem,/journal gap/);assert.equal((await search('')).complete,false);assert.deepEqual(fingerprint(baseFile),baseBefore);
   writeFileSync(path.join(out,'live-oracle.json'),JSON.stringify({passed:true,timings,repaired,repeated,baseUnchanged:true,idleUnchanged:true,fdCalls:calls,gap:gap.problem,cli:fingerprint(cli)},null,2));
   console.log(JSON.stringify({passed:true,timings,fdCalls:calls.length,baseUnchanged:true,idleUnchanged:true}));

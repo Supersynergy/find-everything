@@ -1,17 +1,20 @@
 import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { socketRequest } from "../src/socket";
 
 // Host acceptance against the installed, signed bundle, not a CI fixture binary.
 async function verifyInstalledJournal(): Promise<void> {
   const cli = process.env.FE_TEST_CLI ?? join(homedir(), "Applications/Find Everything.app/Contents/Helpers/fe");
   const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "fe-standby-test-")));
   const root = join(sandbox, "files"), cache = join(sandbox, "cache");
+  // Keep Unix sockets under the macOS path length limit.
+  const runtime = mkdtempSync("/tmp/fe-window-test-");
   const env = {
-    ...process.env,
+    ...process.env, TMPDIR: runtime,
     FE_CONFIG_DIR: join(sandbox, "config"),
     FE_DATA_DIR: cache,
     FE_FAVORITES_FILE: join(sandbox, "pins.json"),
@@ -27,7 +30,21 @@ async function verifyInstalledJournal(): Promise<void> {
   async function window(): Promise<{ pid: number; problem: string | null }> {
     const child = Bun.spawn([process.execPath, "scripts/live-standby.ts", cli, "4"], { env, stderr: "pipe" });
     const details = new Response(child.stderr).text();
-    assert.equal(await child.exited, 0, await details);
+    try {
+      let socket: string | undefined;
+      const until = performance.now() + 3500;
+      while (performance.now() < until && child.exitCode === null) {
+        socket = readdirSync(runtime).map(dir => join(runtime,dir,"s")).find(p => existsSync(p+".json"));
+        if(socket)break;
+        await Bun.sleep(25);
+      }
+      assert.ok(socket, "standby socket ready before deadline");
+      const state = await socketRequest(socket,"/health");
+      assert.equal(state.search.starts,0,"journal-only mode does not start a search reader");
+      assert.equal(state.search.pid,null,"journal-only window has no idle reader");
+    } finally {
+      assert.equal(await child.exited, 0, await details);
+    }
     const scope = journal("SELECT pid, problem FROM scopes WHERE name='demo'") as { pid: number; problem: string | null };
     assert.ok(scope.pid > 1);
     assert.throws(() => process.kill(scope.pid, 0), { code: "ESRCH" }, "journal worker exited");
@@ -59,9 +76,10 @@ async function verifyInstalledJournal(): Promise<void> {
     assert.deepEqual(paths("before"), []);
     assert.deepEqual(readFileSync(snapshot), bytes);
     assert.equal(statSync(snapshot).mtimeMs, stamp);
-    console.log(JSON.stringify({ passed: true, stoppedWorkers: [first.pid, second.pid], replayed: ["create", "delete"], snapshotUnchanged: true }));
+    console.log(JSON.stringify({ passed: true, stoppedWorkers: [first.pid, second.pid], replayed: ["create", "delete"], snapshotUnchanged: true, idleSearchReaders: 0 }));
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
+    rmSync(runtime, { recursive: true, force: true });
   }
 }
 

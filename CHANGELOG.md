@@ -1,3 +1,9 @@
+## 0.3.51
+
+- Login opens the app through Launch Services, which reuses a running copy.
+- Live watching is off by default for new settings. Without live updates, the app-owned search service stops after 60 idle seconds.
+- Scheduled journal windows skip the unused search reader and start shutdown earlier without increasing the time limit.
+
 ## 0.3.50
 
 - The app matches names by default; parent folder paths no longer add unrelated results. Use the Path filter to search within a folder.

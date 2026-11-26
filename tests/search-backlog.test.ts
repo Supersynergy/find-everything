@@ -52,6 +52,13 @@ test('first-page filename searches stay fresh and checkpoint a half-million row 
     assert.deepEqual(historical.paths,[stable]);assert.equal(historical.coverage.matched,1);assert.equal(historical.complete,true);assert(!historical.provisional);
     assert.equal(historical.engine,'sqlite-journal');
     assert(Number(get('liveRevision'))<revision,'selective final must not replay half a million unrelated paths');
+    // Verify selective folding while the backlog still exists. Later,
+    // finalized dotted-filename requests may catch up on a faster host.
+    const pendingStart=performance.now();
+    const folded=await query('literal:rare-receipt view:all',false);
+    assert.equal(folded.engine,'sqlite-journal');assert.deepEqual(folded.paths,[kept,late]);assert.equal(folded.coverage.matched,2);
+    assert.equal(folded.properties.find(r=>r.path===late).size,4);
+    const pendingMs=Math.round(performance.now()-pendingStart);
     const overlooked=path.join(root,'outside-recent-window-ß.txt');
     fs.writeFileSync(overlooked,'present');
     journal.query("INSERT INTO changes VALUES ('demo',?,1,0,100)").run(overlooked);
@@ -64,11 +71,6 @@ test('first-page filename searches stay fresh and checkpoint a half-million row 
     const replacementQuery='literal:'+JSON.stringify('café-replaced'.normalize('NFD'))+' view:all';
     const replacePreview=await query(replacementQuery);assert.deepEqual(replacePreview.paths,[replacement]);
     const replaceExact=await query(replacementQuery,false);assert.deepEqual(replaceExact.paths,[replacement]);assert.equal(replaceExact.properties[0].dir,0);assert.equal(replaceExact.properties[0].path,replacement);
-    const pendingStart=performance.now();
-    const folded=await query('literal:rare-receipt view:all',false);
-    assert.equal(folded.engine,'sqlite-journal');assert.deepEqual(folded.paths,[kept,late]);assert.equal(folded.coverage.matched,2);
-    assert.equal(folded.properties.find(r=>r.path===late).size,4);
-    const pendingMs=Math.round(performance.now()-pendingStart);
     const exhaustive=await query('name:able-pro sort:path view:all',false);
     assert.deepEqual(exhaustive.paths,historical.paths);assert.deepEqual(exhaustive.properties,historical.properties);
     assert.equal(get('liveRevision'),String(revision+2));

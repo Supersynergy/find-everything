@@ -139,7 +139,7 @@ final class Model: ObservableObject {
   @Published var columnFilter:ResultColumn?
   @Published var showSortBar=false
   @Published var editingColumnFilter=false
-  @Published var autoUpdate = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true
+  @Published var autoUpdate = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? false
   @Published var liveNote = "Checking automatic updates…"
   @Published var liveProblem: String?
   private var liveRevision: String?
@@ -2586,7 +2586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: fe)
-    process.arguments = ["serve", "--socket", SearchSocket.path, "--parent"] + (model.autoUpdate ? ["--live"] : [])
+    process.arguments = ["serve", "--socket", SearchSocket.path, "--parent"] + (model.autoUpdate ? ["--live"] : ["--idle-seconds", "60"])
     process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
     do { try process.run(); serviceProcess = process }
     catch { model.errorMessage = "Search service could not start: \(error.localizedDescription)" }

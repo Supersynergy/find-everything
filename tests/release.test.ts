@@ -24,10 +24,21 @@ describe("release contract", () => {
 
   test("package, CLI and native bundle agree on the version", () => {
     const version: string = JSON.parse(text("package.json")).version;
-    assert.equal(version, "0.3.50");
+    assert.equal(version, "0.3.51");
     assert.ok(text("src/services.ts").includes(`export const VERSION = "${version}"`));
     assert.equal(text("app/bundle-app.sh").match(new RegExp(`<string>${version.replaceAll(".", "\\.")}</string>`, "g"))?.length, 2);
     assert.ok(text("app/bundle-app.sh").includes('<key>LSMinimumSystemVersion</key><string>15.0</string>'));
+  });
+
+  test("login launchers reuse existing app and desktop search can go idle", () => {
+    for (const path of ["install.sh", "scripts/install-local.sh"]) {
+      assert.ok(text(path).includes("Add :ProgramArguments:0 string /usr/bin/open"));
+      assert.ok(text(path).includes("Add :ProgramArguments:2 string $APP"));
+      assert.ok(!text(path).includes("Add :ProgramArguments:0 string $APP/Contents/MacOS"));
+    }
+    const app = text("app/Sources/FindEverything/main.swift");
+    assert.ok(app.includes('object(forKey: "autoUpdate") as? Bool ?? false'));
+    assert.ok(app.includes('["--idle-seconds", "60"]'));
   });
 
   test("installers do not opt users into background indexing or maintenance", () => {

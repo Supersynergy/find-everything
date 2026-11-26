@@ -21,19 +21,22 @@ async function runWindow(cli: string, seconds: number): Promise<void> {
       child.once("error", reject);
       child.once("close", (code, signal) => resolve({ code, signal }));
     });
-    const stop = () => {
+    // Reserve shutdown time inside the existing ceiling. A loaded Mac
+    // gets up to eight seconds for SIGTERM without extending the window.
+    const shutdownLead = seconds >= 20 ? 5000 : 0;
+    const stop = (graceMs: number) => {
       if (stopping || child.exitCode !== null || child.signalCode !== null) return;
       stopping = true;
       ready = existsSync(socket + ".json");
       child.kill("SIGTERM");
       escalation = setTimeout(() => {
         forced = child.kill("SIGKILL");
-      }, 3000);
+      }, graceMs);
     };
-    const cancel = () => { cancelled = true; stop(); };
+    const cancel = () => { cancelled = true; stop(3000); };
     process.on("SIGTERM", cancel);
     process.on("SIGINT", cancel);
-    const deadline = setTimeout(stop, seconds * 1000);
+    const deadline = setTimeout(() => stop(3000 + shutdownLead), seconds * 1000 - shutdownLead);
     try {
       const { code, signal } = await exited;
       if (forced || !stopping || (!ready && !cancelled) || (code !== 143 && signal !== "SIGTERM")) {

@@ -1,4 +1,8 @@
-# Find Everything 0.3.50 · Apple Silicon build
+# Find Everything 0.3.51 · Apple Silicon build
+
+Login opens Find Everything through Launch Services instead of launching a second app process. New settings default to live watching off. With live watching off, the app-owned search service exits after 60 seconds without requests. The regular CLI service still defaults to 300 seconds.
+
+Periodic journal runs do not start a search reader. Shutdown gets more time inside the same maximum window; repeated failures still surface as errors.
 
 The app now matches file and folder names rather than their parent paths by default. The **Names / Names + contents** toggle (⌘⇧I) replaces the duplicate toolbar filter. It remembers the selected mode, keeps the query and sort, and returns focus to the search field. Use the remaining filter in the table header for paths and file types.
 
