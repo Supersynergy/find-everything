@@ -30,7 +30,7 @@ test('standby socket finds a new matching video even after an older nonempty que
     assert(existsSync(socket+'.json'),'standby socket listening');
     // The real app passes explicit visibility options. Test fixtures live
     // below macOS /private, which the generic smart preset otherwise omits.
-    const q='video.mp4 sort:new view:smart omit:none';
+    const q='video.mp4 sort:new view:smart omit:none match:names';
     assert.deepEqual((await search(q,1)).paths,[old]);
 
     const now=create('exports/today/video.mp4','new');

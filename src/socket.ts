@@ -28,8 +28,16 @@ export async function listenSocket(server: http.Server, socketPath: string, toke
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socketPath, resolve); });
     listening = true;
     fs.chmodSync(socketPath, 0o600);
-    fs.writeFileSync(info, JSON.stringify({ token, version, apiRevision: 7, pid: process.pid, ownerPid: ownerPid ?? null }), { mode: 0o600 });
-    fs.chmodSync(info, 0o600);
+    // Clients treat the presence of .json as readiness. Publish only a
+    // complete, private credential file, even when the writer is preempted.
+    const staging=fs.mkdtempSync(path.join(dir,'.credentials-'));
+    try {
+      const staged=path.join(staging,'credentials');
+      fs.writeFileSync(staged,JSON.stringify({token,version,apiRevision:7,pid:process.pid,ownerPid:ownerPid??null}),{mode:0o600,flag:'wx'});
+      fs.renameSync(staged,info);
+    }finally{
+      fs.rmSync(staging,{recursive:true,force:true});
+    }
     process.once("exit", cleanup);
     server.once("close", cleanup);
     console.error(JSON.stringify({ socket: socketPath, version }));

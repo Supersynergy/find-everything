@@ -122,6 +122,7 @@ enum ResultColumn: String, CaseIterable, Identifiable {
 }
 
 struct SearchViewOptions:Codable,Equatable {
+  var includeFileContents=false
   var hideSystem=false
   var hideGenerated=false
   var hideHidden=false
@@ -131,9 +132,10 @@ struct SearchViewOptions:Codable,Equatable {
   var cacheMiB=32
   var keyboardHints=true
   init() {}
-  enum CodingKeys:String,CodingKey {case hideSystem,hideGenerated,hideHidden,hideNoise,refreshSeconds,autoplayPreview,cacheMiB,keyboardHints}
+  enum CodingKeys:String,CodingKey {case includeFileContents,hideSystem,hideGenerated,hideHidden,hideNoise,refreshSeconds,autoplayPreview,cacheMiB,keyboardHints}
   init(from decoder:Decoder) throws {
     self.init();let c=try decoder.container(keyedBy:CodingKeys.self)
+    includeFileContents=try c.decodeIfPresent(Bool.self,forKey:.includeFileContents) ?? includeFileContents
     hideSystem=try c.decodeIfPresent(Bool.self,forKey:.hideSystem) ?? hideSystem
     hideGenerated=try c.decodeIfPresent(Bool.self,forKey:.hideGenerated) ?? hideGenerated
     hideHidden=try c.decodeIfPresent(Bool.self,forKey:.hideHidden) ?? hideHidden
@@ -163,7 +165,10 @@ struct SearchViewOptions:Codable,Equatable {
       let kinds=[hideSystem ? "system" : nil,hideGenerated ? "generated" : nil,hideHidden ? "hidden" : nil,hideNoise ? "noise" : nil].compactMap{$0}
       base=query+" view:smart omit:"+(kinds.isEmpty ? "none" : kinds.joined(separator:";"))
     }
-    return learning ? base : base+" learn:off"
+    let scoped=SearchQueryOptions.value("match",in:query) == nil
+      ? base+(includeFileContents ? " match:contents" : " match:names")
+      : base
+    return learning ? scoped : scoped+" learn:off"
   }
 }
 

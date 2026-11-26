@@ -1,5 +1,5 @@
 import * as http from "http";
-import { randomBytes, timingSafeEqual } from "crypto";
+import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import * as fs from "fs";
 import { EngineOpts, ensureIndex, rebuildIndex, parseQuery, indexStatus, effectiveOptions, indexPathFor } from "./engine";
 import { searchMedia, mediaPath } from "./media";
@@ -18,12 +18,13 @@ import {learnedSelections,learningFile} from './search-learning';
 import {learningContext} from './search-ranking';
 import {filenameNeedle,verifiedFilenamePage,FILENAME_COHORT_LIMIT} from './fresh-filename';
 import {createInterface} from 'node:readline';
-import {searchContents,contentPath} from './content-search';
+import {contentCandidates,searchContents,contentPath} from './content-search';
+import {bodyTermGroups} from './query-match';
 import {searchMeaning,meaningPath} from './instantfind';
 import {instantEncoder} from './instantfind-worker';
 
 const FINAL_SYNC_BUDGET_MS=Number(process.env.FE_FINAL_SYNC_BUDGET_MS)>0?Number(process.env.FE_FINAL_SYNC_BUDGET_MS):3000;
-export const VERSION = "0.3.49";
+export const VERSION = "0.3.50";
 function learningStamp(){try{const s=fs.statSync(learningFile());return `${s.mtimeMs}:${s.size}:${Math.floor(Date.now()/3600000)}`;}catch(e){if(e.code==='ENOENT')return 'none';throw e;}}
 
 /** Adds the watcher and age envelope. It stays separate from the snapshot body so a
@@ -77,6 +78,9 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
       return { query, normalizedQuery, index, ...media,snapshotId:media.snapshotId+':relevance-v1:'+learningStamp(),stale,
         warnings: [...media.warnings,...learningWarnings, ...(stale ? [`Path snapshot is old; refresh with fe index --index ${index}`] : [])], elapsedMs: Math.round(performance.now() - started) };
     }
+    const bodyQuery=parsed.match==='contents'&&!!bodyTermGroups(parsed).length;
+    const bodies=bodyQuery&&!preview?await contentCandidates(index,parsed,opts):undefined;
+    if(bodies?.paths.length)parsed.contentCandidates=bodies.paths;
     let prepared:ReturnType<typeof searchPrepared>,pendingPage:ReturnType<typeof syncSearch>,acceleratorProblem:string|undefined;
     // A live writer can hold the accelerator for a moment. Retrying a lock beats
     // every fallback: the complete snapshot means reading the whole index file.
@@ -117,7 +121,10 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
       }catch{result={...result,warnings:[...result.warnings,'Recent filename verification unavailable; showing saved results.']};}
     }
     const stale=Date.now()-fs.statSync(indexPathFor(index)).mtimeMs>Number(opts.indexMaxAgeMinutes)*60000;
-    return {query,normalizedQuery,index,...result,snapshotId:result.snapshotId+':relevance-v1:'+learningStamp(),warnings:[...result.warnings,...learningWarnings,...(acceleratorProblem?[acceleratorProblem]:[])],stale,elapsedMs:Math.round(performance.now()-started)};
+    const bodySnapshot=bodies?.paths.length?':contents:'+createHash('sha256').update(JSON.stringify(bodies.paths)).digest('hex').slice(0,16):'';
+    return {query,normalizedQuery,index,...result,...(bodyQuery&&preview?{provisional:true}:{}),
+      ...(bodies?.note?{complete:false}:{}),snapshotId:result.snapshotId+bodySnapshot+':relevance-v1:'+learningStamp(),
+      warnings:[...(bodies?.note?[bodies.note]:[]),...result.warnings,...learningWarnings,...(acceleratorProblem?[acceleratorProblem]:[])],stale,elapsedMs:Math.round(performance.now()-started)};
   }
 }
 
@@ -167,7 +174,7 @@ export function createApi(token: string, localSocket = false): http.Server & {ca
       Math.floor(Date.now()/3600000),parsed.dmFilter?Math.floor(Date.now()/60000):0,
       effectiveOptions(index),fingerprint(indexPathFor(index)),
       parsed.mediaFilters.length||parsed.semantic?fingerprint(mediaPath(index)):null,
-      parsed.content!==undefined||parsed.meaning!==undefined?fingerprint(contentPath(index)):null,
+      parsed.content!==undefined||parsed.meaning!==undefined||parsed.match==='contents'&&!work.phase?fingerprint(contentPath(index)):null,
       parsed.meaning!==undefined?fingerprint(meaningPath(index)):null,
       parsed.semantic?fingerprint(semanticPath(index)):null,
       fingerprint(learningFile()),parsed.favorites!==undefined?fingerprint(favoritesFile()):null]);
@@ -189,7 +196,9 @@ export function createApi(token: string, localSocket = false): http.Server & {ca
     const normalizedQuery=normalizeQuery(query);
     const started = performance.now();
     // A finalized filename query can observe changes without an index revision.
-    const onDemand=!work.phase&&!!filenameNeedle(parseQuery(normalizedQuery));
+    const parsed=parseQuery(normalizedQuery);
+    // Spotlight and per-file verification can change independently of our DB revisions.
+    const onDemand=!work.phase&&(!!filenameNeedle(parsed)||parsed.match==='contents'&&!!bodyTermGroups(parsed).length);
     const key=cacheContext(work).key,hit=onDemand?undefined:cache.get(key);
     if(hit)return {...presentSearch({...hit,query,normalizedQuery},index),elapsedMs:Math.round(performance.now()-started),cacheHit:true};
     const data = await reader.search(work,signal);

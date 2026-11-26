@@ -120,6 +120,17 @@ final class Model: ObservableObject {
   private var pendingEnd=false
   private var pendingEndAction:SelectedQuickAction?
   func focusSearch(selectAll:Bool=false) {inputFocus = .search;focusSearchField?(selectAll)}
+  var includesFileContents:Bool {
+    if let mode=SearchQueryOptions.value("match",in:query)?.lowercased(),["names","paths","contents"].contains(mode) {return mode=="contents"}
+    return viewOptions.includeFileContents
+  }
+  func setIncludeFileContents(_ enabled:Bool) {
+    columnFilter=nil
+    if SearchQueryOptions.value("match",in:query) != nil {query=SearchQueryOptions.setting("match",nil,in:query)}
+    if viewOptions.includeFileContents != enabled {viewOptions.includeFileContents=enabled}
+    else {onQueryChange(query)}
+    focusSearch()
+  }
   func focusResults() {inputFocus = .results;focusResultsField?()}
   @Published var keyboardSelection = 0
   @Published var windowMode = UserDefaults.standard.bool(forKey: "windowMode")
@@ -1910,8 +1921,13 @@ struct SearchView: View {
           .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Saved searches")
         Button {m.showSortBar.toggle()} label:{Image(systemName:"arrow.up.arrow.down")}.buttonStyle(.borderless)
           .accessibilityLabel(m.showSortBar ? "Collapse sort bar" : "Expand sort bar").help("Sort options · ⌘⇧S")
-        Button {m.columnFilter=m.columnFilter == .type ? nil : .type} label:{Image(systemName:"line.3.horizontal.decrease.circle")}.buttonStyle(.borderless)
-          .accessibilityLabel("Filter file types").help("Filter one or several file extensions")
+        Toggle(isOn:Binding(get:{m.includesFileContents},set:{m.setIncludeFileContents($0)})) {
+          Label(m.includesFileContents ? "Names + contents" : "Names",
+                systemImage:m.includesFileContents ? "doc.text.fill" : "doc")
+        }
+        .toggleStyle(.button).controlSize(.small).fixedSize()
+        .accessibilityLabel("Include file contents")
+        .help(m.includesFileContents ? "Search names only · ⌘⇧I" : "Also search indexed text inside files · ⌘⇧I")
         Button {m.setQueryOption("favorites",SearchQueryOptions.value("favorites",in:m.query)=="true" ? nil : "true")} label:{Image(systemName:SearchQueryOptions.value("favorites",in:m.query)=="true" ? "star.fill" : "star")}.buttonStyle(.borderless).accessibilityLabel("Filter favorites").help("Favorites only · combine with other filters")
         Button { m.indexFolder() } label: { Image(systemName: "folder.badge.plus") }
           .buttonStyle(.borderless)
@@ -2318,6 +2334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     case ([.command],9):
       if m.resultFocused {m.focusSearch(selectAll:true)};return false
     case ([.command,.shift],3):m.columnFilter=m.columnFilter == nil ? .name : nil;return true
+    case ([.command,.shift],34):m.setIncludeFileContents(!m.includesFileContents);return true
     case ([.command,.option],3):m.performSelected(.folder);return true
     case ([.command,.shift],1):m.showSortBar.toggle();return true
     case ([.command,.shift],35):m.setQueryOption("favorites",SearchQueryOptions.value("favorites",in:m.query)=="true" ? nil : "true");return true

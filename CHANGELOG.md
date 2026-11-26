@@ -1,3 +1,9 @@
+## 0.3.50
+
+- The app matches names by default; parent folder paths no longer add unrelated results. Use the Path filter to search within a folder.
+- The toolbar's Names / Names + contents toggle (⌘⇧I) remembers the selected mode and keeps the caret in the search field. The table-header filter is unchanged.
+- Opted-in queries include a bounded set of locally indexed text hits. An unprepared scope can use available Spotlight text on macOS. Neither mode starts content indexing, and standby defaults are unchanged.
+
 ## 0.3.49
 
 - Verify small filename result sets on demand, including newly created files and current date/size. Background indexing can remain in standby.

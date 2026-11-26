@@ -429,6 +429,8 @@ export interface ParsedQuery {
   content?: string;
   meaning?: string;
   mediaFilters: NumericFilter[];
+  match?:'names'|'contents'|'paths';
+  contentCandidates?:string[]; // Internal, bounded document matches for the name/content union.
   fuzzy: string[]; // fzf filter terms ('exact, a|b, plain)
   constraints: { pattern: string; negate: boolean; literal?:string; field?:'name'|'folder'; prefix?:boolean; suffixes?:string[]; alternatives?:string[] }[];
   sort?: string;
@@ -509,6 +511,7 @@ export function parseQuery(q: string): ParsedQuery {
       const k = m[1].toLowerCase();
       const v = unquote(m[2]);
       const lv = v.toLowerCase();
+      if(k==='match'&&['names','contents','paths'].includes(lv)){pq.match=lv as ParsedQuery['match'];continue;}
       if(k==='literal'){
         if(!v.length||Buffer.byteLength(v)>4096)throw new Error('literal: needs 1–4096 UTF-8 bytes');
         pq.constraints.push({pattern:reEsc(v),literal:v,negate:false});continue;

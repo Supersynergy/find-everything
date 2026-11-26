@@ -172,6 +172,18 @@ import SwiftUI
     func key(_ code:UInt16,_ flags:NSEvent.ModifierFlags,_ chars:String) -> NSEvent {
       NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:0,context:nil,characters:chars,charactersIgnoringModifiers:chars,isARepeat:false,keyCode:code)!
     }
+    let savedView=model.viewOptions
+    model.viewOptions.includeFileContents=false
+    model.testSeed(paths:["/a.mp3"],query:"video sort:new ext:mp4",snapshot:"scope",selection:IndexSet(integer:0),lead:0,total:1)
+    model.inputFocus = .results
+    precondition(delegate.handleKey(key(34,[.command,.shift],"I")))
+    precondition(model.includesFileContents && model.query=="video sort:new ext:mp4" && model.inputFocus == .search)
+    precondition(delegate.handleKey(key(34,[.command,.shift],"I")))
+    precondition(!model.includesFileContents && model.query=="video sort:new ext:mp4" && model.inputFocus == .search)
+    model.viewOptions=savedView
+    model.testCancelSearch()
+    model.testSeed(paths:["/a.mp3","/b.mp3"],query:"music",snapshot:"clear",selection:IndexSet(integer:0),lead:0,total:2)
+    model.inputFocus = .search
     let cmdBackspace=key(51,[.command],"\u{7f}")
     precondition(delegate.handleKey(cmdBackspace),"⌘⌫ must be handled while typing")
     precondition(model.query.isEmpty && trashed.isEmpty,"⌘⌫ while typing must clear the line, not trash the selection")

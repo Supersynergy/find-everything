@@ -4,8 +4,9 @@ import {createInterface} from 'node:readline';
 import {execFile} from 'node:child_process';
 import {Database} from 'bun:sqlite';
 import {acquireLock,validateName} from './catalog';
-import {INDEX_DIR,indexPathFor,findBin,track,matchesSize,compareSearchProperties,type ParsedQuery} from './engine';
-import {deltaFor} from './delta';
+import {INDEX_DIR,indexPathFor,scopePaths,findBin,track,matchesSize,compareSearchProperties,type EngineOpts,type ParsedQuery} from './engine';
+import {deltaFor,liveRevisionFor} from './delta';
+import {bodyTermGroups,wordMatch} from './query-match';
 import {omitted} from './file-filters';
 import {relevanceScore} from './search-ranking';
 
@@ -51,9 +52,10 @@ function transaction(db:Database,action:()=>void) {
   try {action();setMeta(db,'revision',Number(getMeta(db,'revision')||0)+1);db.exec('COMMIT');}
   catch(error) {db.exec('ROLLBACK');throw error;}
 }
+function sourceStamp(stat:fs.Stats,revision:number){return [stat.dev,stat.ino,stat.mtimeMs,stat.ctimeMs,stat.size,revision].join(':');}
 function sourceState(index:string) {
   const stat=fs.statSync(indexPathFor(index)),delta=deltaFor(index);
-  return {stat,delta,stamp:[stat.dev,stat.ino,stat.mtimeMs,stat.ctimeMs,stat.size,delta.revision].join(':')};
+  return {stat,delta,stamp:sourceStamp(stat,delta.revision)};
 }
 function sameFile(row:FileRow,stat:fs.Stats) {
   return stat.isFile()&&row.size===stat.size&&row.mtime===stat.mtimeMs&&row.ctime===stat.ctimeMs&&row.ino===stat.ino&&row.device===stat.dev;
@@ -246,6 +248,67 @@ function fuzzyMatches(value:string,token:string) {
   if(token.startsWith("'"))return value.includes(token.slice(1).toLowerCase());
   return token.toLowerCase().split('|').some(term=>{let position=0;for(const c of term){position=value.indexOf(c,position);if(position<0)return false;position++;}return true;});
 }
+const UNION_LIMIT=256;
+const ftsQuote=(s:string)=>'"'+s.replaceAll('"','""')+'"';
+type ContentCandidates={paths:string[];note?:string};
+
+// Opt-in only: bounded lookups in existing indexes. Never read source bodies or
+// start an indexing job. The path backend intersects the result with its scope.
+export async function contentCandidates(index:string,pq:ParsedQuery,opts:EngineOpts):Promise<ContentCandidates> {
+  const groups=bodyTermGroups(pq);
+  if(!groups.length)return {paths:[]};
+  if(groups.flat().some(t=>!/[\p{L}\p{N}]/u.test(t.text)||Buffer.byteLength(t.text)>512))
+    return {paths:[],note:'Content search needs a word or phrase; showing filename matches.'};
+  if(fs.existsSync(contentPath(index))){
+    try{
+      const db=openCache(index,true);
+      try {
+        db.exec('PRAGMA busy_timeout=50; BEGIN');
+        const seen=getMeta(db,'source');
+        if(seen){
+          const expression=groups.map(g=>'('+g.map(t=>ftsQuote(t.text)).join(' OR ')+')').join(' AND ');
+          // FTS defines word/phrase boundaries. Verify requested case on the
+          // cached text, not on the files, and only for the bounded set.
+          const exact=groups.some(g=>g.some(t=>t.exact));
+          const rows=db.query(`SELECT f.*,bodies.rowid AS bodyId FROM bodies JOIN files f ON f.path=bodies.path
+            WHERE bodies MATCH ? AND f.seen=? AND f.status='ok' LIMIT ?`).all(expression,seen,UNION_LIMIT+1) as (FileRow&{bodyId:number})[];
+          if(exact)db.function('fe_body_case',{deterministic:true},(body:string)=>Number(groups.every(g=>g.some(t=>wordMatch(body,t.text,t.exact)))));
+          const check=exact?db.query('SELECT fe_body_case(body) AS ok FROM bodies WHERE rowid=?'):undefined;
+          const paths:string[]=[],deadline=performance.now()+150;
+          let limited=rows.length>UNION_LIMIT;
+          for(const row of rows.slice(0,UNION_LIMIT)){
+            if(performance.now()>deadline){limited=true;break;}
+            if(check&&!check.get(row.bodyId)?.ok)continue;
+            try{if(sameFile(row,fs.lstatSync(row.path)))paths.push(row.path);}catch{/* deleted or inaccessible */}
+          }
+          const current=seen===sourceStamp(fs.statSync(indexPathFor(index)),liveRevisionFor(index));
+          const note=limited?`Content matches limited to ${UNION_LIMIT}; narrow the search.`:
+            current&&getMeta(db,'complete')==='1'?'Includes locally indexed document text.':
+              'Content index is incomplete or older; only verified cached text is included.';
+          return {paths,note};
+        }
+      }finally{db.close();}
+    }catch{/* An unavailable cache must not block filename search. */}
+  }
+  // Only pass known-safe literal text to the existing system index. More
+  // elaborate literals and whole-word matching need the local document cache.
+  if(process.platform!=='darwin'||pq.wholeWord||groups.flat().some(t=>!/^([\p{L}\p{M}\p{N}_. -]){3,120}$/u.test(t.text)))
+    return {paths:[],note:'No usable document text index for this search; showing filename matches.'};
+  const roots=scopePaths(index,opts),within=roots.length===1&&roots[0]!=='/'?['-onlyin',roots[0]]:[];
+  const expression=groups.map(g=>'('+g.map(t=>`kMDItemTextContent == "*${t.text}*"${t.exact?'':'c'}`).join(' || ')+')').join(' && ');
+  return new Promise(resolve=>{
+    try {
+      track(execFile('/usr/bin/mdfind',['-0',...within,expression],{timeout:600,maxBuffer:256*1024,killSignal:'SIGKILL',encoding:'utf8'},(error,stdout)=>{
+        const paths=[...new Set(stdout.split('\0').slice(0,-1).filter(path.isAbsolute))].sort();
+        const note=error&&!paths.length?'Spotlight contents unavailable; showing filename matches.':
+          error||paths.length>UNION_LIMIT?`Spotlight content results are limited to ${UNION_LIMIT}; narrow the search.`:
+            'Includes document text available in Spotlight; not all files are indexed.';
+        resolve({paths:paths.slice(0,UNION_LIMIT),note});
+      }));
+    }catch{resolve({paths:[],note:'Spotlight contents unavailable; showing filename matches.'});}
+  });
+}
+
 export async function searchContents(index:string,pq:ContentQuery,limit=300,offset=0) {
   const text=pq.content?.trim();
   if(!text||Buffer.byteLength(text)>512||!/[\p{L}\p{N}]/u.test(text)||/[\r\n\0]/.test(text))throw new Error('content: requires a literal word or phrase, at most 512 UTF-8 bytes');

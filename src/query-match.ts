@@ -14,25 +14,42 @@ export function wordMatch(haystack:string,needle:string,exact:boolean):boolean {
   }
   return false;
 }
+export const namesOnly=(pq:ParsedQuery)=>pq.match==='names'||pq.match==='contents';
+export const nameText=(pq:ParsedQuery,term:string)=>namesOnly(pq)&&!term.includes('/');
+type Constraint=ParsedQuery['constraints'][number];
+// Keep explicit path/type/name filters outside the union. "literal:" and
+// unqualified alternation are search text, not metadata filters.
+export const unionTextConstraint=(c:Constraint)=>!c.field&&!c.negate&&(
+  c.literal!==undefined&&!c.literal.includes('/')||!!c.alternatives?.every(t=>!t.includes('/')));
+export function bodyTermGroups(pq:ParsedQuery) {
+  const words=pq.fuzzy.map(t=>t.startsWith("'")?[t.slice(1)]:t.split('|').filter(Boolean))
+    .map(group=>group.map(text=>({text,exact:pq.matchCase??smartCase(text)})));
+  for(const c of pq.constraints)if(c.literal!==undefined&&unionTextConstraint(c))
+    words.push([{text:c.literal,exact:pq.matchCase??false}]);
+  // A slash denotes an explicit path lookup, never full text.
+  return words.length&&words.every(g=>g.length&&g.every(t=>!t.text.includes('/')))?words:[];
+}
 export function queryMatcher(pq:ParsedQuery):(path:string)=>boolean {
   const constraints=pq.constraints.map(c=>({...c,re:new RegExp(c.pattern,(pq.matchCase===true&&c.literal!==undefined?'':'i')+'u')}));
   const groups=pq.fuzzy.map(t=>t.startsWith("'")?[t.slice(1)]:t.split('|').filter(Boolean));
-  const favorites=pq.favorites?new Set(pq.favorites):undefined;
+  const favorites=pq.favorites?new Set(pq.favorites):undefined, bodies=pq.contentCandidates?.length?new Set(pq.contentCandidates):undefined;
   const matches=(text:string,term:string,exact:boolean)=>pq.wholeWord?wordMatch(text,term,exact):exact?text.includes(term):text.toLowerCase().includes(term.toLowerCase());
   return p=>{
-    const normalized=p.normalize('NFC');
+    const normalized=p.normalize('NFC'),clean=normalized.replace(/\/$/,''),slash=clean.lastIndexOf('/'),name=clean.slice(slash+1);
+    const body=!!bodies?.has(p);
     return (!favorites||favorites.has(p))&&!omitted(p,pq.omit)&&constraints.every(c=>{
+      if(body&&unionTextConstraint(c))return true;
       if(c.field==='folder'&&c.literal!==undefined){
         const clean=normalized.replace(/\/$/,''),parent=clean.slice(0,clean.lastIndexOf('/')+1);
         const target=pq.matchCase===true?parent:parent.toLowerCase(),term=pq.matchCase===true?c.literal:c.literal.toLowerCase();
         return (c.prefix?target.startsWith(term):target.includes(term))!==c.negate;
       }
-      if(c.literal!==undefined&&c.field!=='folder'&&pq.wholeWord){
-        const clean=normalized.replace(/\/$/,''),slash=clean.lastIndexOf('/');
-        const target=c.field==='name'?clean.slice(slash+1):c.field==='folder'?normalized.slice(0,slash+1):normalized;
+      if(c.literal!==undefined&&(namesOnly(pq)||pq.wholeWord)){
+        const target=c.field==='name'||nameText(pq,c.literal)?name:normalized;
         return matches(target,c.literal,pq.matchCase??false)!==c.negate;
       }
+      if(namesOnly(pq)&&c.alternatives)return c.alternatives.some(t=>matches(nameText(pq,t)?name:normalized,t,pq.matchCase??false));
       return c.re.test(normalized)!==c.negate;
-    })&&groups.every(g=>g.some(t=>matches(normalized,t,pq.matchCase??smartCase(t))));
+    })&&(body||groups.every(g=>g.some(t=>matches(nameText(pq,t)?name:normalized,t,pq.matchCase??smartCase(t)))));
   };
 }

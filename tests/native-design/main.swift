@@ -31,11 +31,19 @@ precondition(ResultColumn.type.clearing(in:"is:favorite type:audio")=="is:favori
 precondition(ResultColumn.type.filters(in:"is:favorite").isEmpty)
 var searchOptions=SearchViewOptions.load(defaults)
 precondition(!searchOptions.hideSystem && !searchOptions.hideGenerated && !searchOptions.hideHidden && !searchOptions.hideNoise && searchOptions.refreshSeconds==5)
-precondition(searchOptions.effectiveQuery("laser")=="laser view:smart omit:none")
+precondition(searchOptions.effectiveQuery("laser")=="laser view:smart omit:none match:names")
 precondition(searchOptions.effectiveQuery("laser",learning:false).hasSuffix("learn:off"))
-precondition(searchOptions.effectiveQuery("laser omit:noise")=="laser omit:noise view:smart")
+precondition(searchOptions.effectiveQuery("laser omit:noise")=="laser omit:noise view:smart match:names")
 precondition(SearchQueryOptions.replacingText("report",in:"old learn:off")=="learn:off report")
-precondition(searchOptions.effectiveQuery("laser view:all")=="laser view:all")
+precondition(searchOptions.effectiveQuery("laser view:all")=="laser view:all match:names")
+precondition(!searchOptions.includeFileContents)
+precondition(!((try! JSONDecoder().decode(SearchViewOptions.self,from:Data(#"{"hideNoise":true}"#.utf8))).includeFileContents))
+var contentsOptions=searchOptions
+contentsOptions.includeFileContents=true
+precondition(contentsOptions.needsSearchRefresh(comparedTo:searchOptions))
+precondition(contentsOptions.effectiveQuery("laser sort:new")=="laser sort:new view:smart omit:none match:contents")
+precondition(contentsOptions.effectiveQuery("laser match:names")=="laser match:names view:smart omit:none")
+precondition((try! JSONDecoder().decode(SearchViewOptions.self,from:JSONEncoder().encode(contentsOptions))).includeFileContents)
 for key in [\SearchViewOptions.hideSystem,\SearchViewOptions.hideGenerated,\SearchViewOptions.hideHidden,\SearchViewOptions.hideNoise] {
   var changed=searchOptions;changed[keyPath:key].toggle()
   precondition(changed.needsSearchRefresh(comparedTo:searchOptions))

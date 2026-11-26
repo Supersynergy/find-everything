@@ -9,7 +9,7 @@ import {omissionRules,omitted,NOISE_NAMES,NOISE_SUFFIXES} from './file-filters';
 import {relevanceOrder,relevanceScore} from './search-ranking';
 import {preparedFileStamp} from './search-cache';
 import {countCacheKey,readExactCounts,writeExactCounts} from './count-cache';
-import {queryMatcher,smartCase,wordMatch} from './query-match';
+import {nameText,namesOnly,queryMatcher,smartCase,unionTextConstraint,wordMatch} from './query-match';
 
 export const searchIndexPath = (index:string) => path.join(INDEX_DIR,`search-${validateName(index)}.sqlite`);
 const VERSION='3';
@@ -394,6 +394,14 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
   if(pq.omit?.includes('hidden'))exclusions.push("(f.nameKey GLOB '.*' OR f.parent IN (SELECT id FROM directories WHERE pathKey GLOB '*/.*'))");
   const literal=(text:string,exact=pq.matchCase??smartCase(text)):string=>{
     const folded=text.toLowerCase(),unicode=/[^\x00-\x7f]/.test(text),normalize=exact&&unicode,legacyUnicode=legacy&&unicode,field=exact?(normalize?'fe_nfc(d.path || f.name)':'d.path || f.name'):(legacyUnicode?'fe_nfc(d.pathKey || f.nameKey)':'d.pathKey || f.nameKey');
+    if(nameText(pq,text)){
+      const name=exact?(normalize?'fe_nfc(f.name)':'f.name'):(legacyUnicode?'fe_nfc(f.nameKey)':'f.nameKey');
+      const quoted='"'+folded.replace(/"/g,'""')+'"';
+      const useFts=!legacyUnicode&&[...folded].length>=3&&seed('names_fts',quoted);
+      if(useFts)args.push(quoted);
+      args.push(exact?text:folded);
+      return (useFts?'f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND ':'')+`instr(${name},?)>0`;
+    }
     if(preview){
       const term=folded.split('/').filter(s=>[...s].length>=3).sort((a,b)=>b.length-a.length)[0];
       let pre='';
@@ -439,8 +447,9 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
     return (pre?pre+' AND ':'')+`instr(${field},?)>0`;
   };
   const word=(text:string,field:string,exact:boolean)=>{args.push(text,Number(exact));return `fe_word(${field},?,?)=1`;};
-  for(const group of termGroups(pq))parts.push('('+group.map(t=>{let test=literal(t);if(pq.wholeWord)test+=' AND '+word(t,FULL,pq.matchCase??smartCase(t));return '('+test+')';}).join(' OR ')+')');
-  for(const c of pq.constraints){
+  const union=!!pq.contentCandidates?.length,termStart=parts.length;
+  for(const group of termGroups(pq))parts.push('('+group.map(t=>{let test=literal(t);if(pq.wholeWord)test+=' AND '+word(t,nameText(pq,t)?'f.name':FULL,pq.matchCase??smartCase(t));return '('+test+')';}).join(' OR ')+')');
+  const addConstraint=(c:ParsedQuery['constraints'][number])=>{
     if(c.suffixes){const seeded=parts.some(p=>p.includes('names_fts')||p.includes('directories_fts'));const suffixes=c.suffixes.map(s=>{let pre='';const quoted='"'+s.replace(/"/g,'""')+'"';if(!seeded&&[...s].length>=3&&seed('names_fts',quoted)){args.push(quoted);pre='f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND ';}args.push('*'+s);return '('+pre+'f.nameKey GLOB ?)';});parts.push('('+suffixes.join(' OR ')+')');}
     else if(c.literal!==undefined){
       let test:string;
@@ -453,12 +462,20 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
         if(useFts)args.push('"'+value.replace(/"/g,'""')+'"');
         args.push(pq.matchCase===true?c.literal:value);test=(useFts?'f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND ':'')+`instr(${pq.matchCase===true?'fe_nfc(f.name)':legacyUnicode?'fe_nfc(f.nameKey)':'f.nameKey'},?)>0`;
       }else test=literal(c.literal,pq.matchCase??false);
-      if(pq.wholeWord&&c.field!=='folder')test+=' AND '+word(c.literal,c.field==='name'?'f.name':FULL,pq.matchCase??false);
+      if(pq.wholeWord&&c.field!=='folder')test+=' AND '+word(c.literal,c.field==='name'||nameText(pq,c.literal)?'f.name':FULL,pq.matchCase??false);
       parts.push(c.negate?'NOT ('+test+')':'('+test+')');
     }
     else if(c.alternatives)parts.push('('+c.alternatives.map(t=>'('+literal(t,pq.matchCase??false)+')').join(' OR ')+')');
     else throw new Error('Unsupported indexed constraint');
+  };
+  if(union){
+    for(const c of pq.constraints.filter(unionTextConstraint))addConstraint(c);
+    const nameClause=parts.splice(termStart).join(' AND ')||'1';
+    parts.push("(("+nameClause+") OR f.id IN (SELECT doc.id FROM json_each(?) hit JOIN directories parent ON parent.path=json_extract(hit.value,'$.parent') JOIN files doc ON doc.parent=parent.id AND doc.name=json_extract(hit.value,'$.name')))");
+    args.push(JSON.stringify(pq.contentCandidates!.map(splitPath)));
+    baseTotal=undefined;baseCounter=undefined;
   }
+  for(const c of pq.constraints)if(!union||!unionTextConstraint(c))addConstraint(c);
   const baseSql=parts.filter(p=>p.replace(/[()\s]/g,'')!=='1').join(' AND ')||'1',baseArgs=[...args];
   if(!pq.fuzzy.length&&!pq.constraints.length&&pq.favorites===undefined&&!pq.omit?.includes('noise'))baseTotal=context.rows;
   if(exclusions.length){
@@ -519,8 +536,8 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   const countKey=JSON.stringify([plan.sql,plan.args,known,pq.sizeFilter,pq.dmFilter,timeBucket]);
   let coverage=context.counts.get(countKey);
   // Small scopes count cheaply; avoid disk writes on their interactive path.
-  const durableKey=context.rows>=100000?countCacheKey([s.dev,context.inode,s.mtimeMs,s.size,source,liveRevision,propertiesRevision],
-    [pq.fuzzy,pq.constraints,pq.matchCase,pq.wholeWord,pq.omit,pq.favorites,pq.sizeFilter,pq.dmFilter,usesSize,usesDate,timeBucket]):undefined;
+  const durableKey=context.rows>=100000&&!pq.contentCandidates?.length?countCacheKey([s.dev,context.inode,s.mtimeMs,s.size,source,liveRevision,propertiesRevision],
+    [pq.fuzzy,pq.constraints,pq.matchCase,pq.wholeWord,pq.omit,pq.favorites,pq.sizeFilter,pq.dmFilter,usesSize,usesDate,timeBucket,...(namesOnly(pq)?['names']:[])]):undefined;
   if(!coverage&&!preview&&durableKey){coverage=readExactCounts(index,durableKey);if(coverage){if(context.counts.size>=64)context.counts.delete(context.counts.keys().next().value!);context.counts.set(countKey,coverage);}}
   if(!coverage&&!preview){
     const value={total:total(),known:0};
@@ -551,7 +568,7 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   // A single lowercase name prefix necessarily matches the full-path literal.
   // Its lexical tiers (exact/stem and prefix) outrank every non-prefix match,
   // even with the bounded learned boost. Rank only that indexed name range.
-  const group=termGroups(pq),prefix=ranking&&!pq.wholeWord&&pq.matchCase!==true&&group.length===1&&group[0].length===1&&/^[a-z0-9_-]+$/.test(group[0][0])&&!pq.constraints.length&&pq.favorites===undefined&&!pq.sizeFilter&&!pq.dmFilter&&!pq.omit?.length&&selections.every(s=>s.boost>=0&&s.boost<=48)?group[0][0]:undefined;
+  const group=termGroups(pq),prefix=ranking&&!pq.contentCandidates?.length&&!pq.wholeWord&&pq.matchCase!==true&&group.length===1&&group[0].length===1&&/^[a-z0-9_-]+$/.test(group[0][0])&&!pq.constraints.length&&pq.favorites===undefined&&!pq.sizeFilter&&!pq.dmFilter&&!pq.omit?.length&&selections.every(s=>s.boost>=0&&s.boost<=48)?group[0][0]:undefined;
   let prefixRows:any[]|undefined;
   if(prefix){
     const upper=prefix.slice(0,-1)+String.fromCharCode(prefix.charCodeAt(prefix.length-1)+1);
@@ -615,13 +632,13 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
  * pending rows matching the same query, then check each candidate's ancestry.
  * Higher-cardinality searches use the regular ordered, resumable lookup. */
 export function canReadPendingLiteral(pq:ParsedQuery,offset:number) {
-  if(offset||pq.sort||pq.smart||pq.wholeWord||pq.matchCase!==undefined||pq.omit?.length||pq.favorites||pq.fuzzy.length||pq.sizeFilter||pq.dmFilter||pq.constraints.length!==1)return false;
+  if(offset||pq.contentCandidates?.length||pq.sort||pq.smart||pq.wholeWord||pq.matchCase!==undefined||pq.omit?.length||pq.favorites||pq.fuzzy.length||pq.sizeFilter||pq.dmFilter||pq.constraints.length!==1)return false;
   const c=pq.constraints[0];
   return !c.negate&&c.field!=='folder'&&!!c.literal&&[...c.literal].length>=3&&!c.literal.includes('/');
 }
 export function exactPendingLiteral(index:string,pq:ParsedQuery,limit:number,pending:PendingSearch,preview=false) {
   const prepared=openReady(index,true);if(!prepared)return;
-  const live=new Database(livePath(),{readonly:true}),literal=pq.constraints[0].literal!.normalize('NFC').toLowerCase(),nameOnly=pq.constraints[0].field==='name';
+  const live=new Database(livePath(),{readonly:true}),literal=pq.constraints[0].literal!.normalize('NFC').toLowerCase(),nameOnly=pq.constraints[0].field==='name'||nameText(pq,pq.constraints[0].literal!);
   const candidates=new Map<string,string>(),quoted='"'+literal.replace(/"/g,'""')+'"';
   // Keeping all matches below a fixed ceiling permits the ordinary SQLite
   // ordering for broad/paginated results and bounds memory for this fast path.
