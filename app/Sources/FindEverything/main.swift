@@ -145,6 +145,25 @@ final class Model: ObservableObject {
   private var liveRevision: String?
   private var checkingLive = false
   private var refreshing=false
+  private var lastRecentReopen=Date.distantPast
+  var dateCoverageWarning:Bool {
+    guard ["new","old"].contains(SearchQueryOptions.value("sort",in:query) ?? "") else {return false}
+    let note=searchNote.lowercased()
+    return note.contains("explicit reconciliation required") || note.contains("live changes are pending") ||
+      note.contains("path snapshot is old") || note.contains("reconcile explicitly")
+  }
+  func refreshResults() {
+    guard !indexing else {return}
+    queryViews.removeValue(forKey:viewKey);queryOrder.removeAll{$0==viewKey}
+    lastRecentReopen=Date()
+    onQueryChange(query,force:true)
+  }
+  func refreshNewestOnReopen() {
+    guard SearchQueryOptions.value("sort",in:query)=="new",windowStart==0,selectedRows.count<=1,
+      wantedResults.lowerBound<VirtualResults<FEItem>.pageSize,!searching,!refreshing,!resultIsProvisional,
+      displayedQuery==viewKey,Date().timeIntervalSince(lastRecentReopen)>=30 else {return}
+    refreshResults()
+  }
   private var lastLivePoll=Date.distantPast
   var updateLiveService: (() -> Void)?
   @Published var searchNote = ""
@@ -1560,7 +1579,8 @@ final class Model: ObservableObject {
           m.showToast("Diagnostics copied")
         }
       },
-      ActItem(title: "Rebuild Index", hint: "⌘R") { m, _ in m.rebuild() },
+      ActItem(title: "Refresh Results", hint: "⌘R") { m, _ in m.refreshResults() },
+      ActItem(title: "Rebuild Index", hint: "⌘⇧R") { m, _ in m.rebuild() },
       ActItem(title: "Index Folder or Project…", hint: "") { m, _ in m.indexFolder() },
       ActItem(title: "Reload Saved Indexes", hint: "") { m, _ in Task { await m.loadIndexes() } },
       ActItem(title: "Keyboard Shortcuts", hint: "⌘/") { m, _ in m.showHelp = true },
@@ -1627,12 +1647,13 @@ extension Array where Element == Model.ActItem {
 
 // MARK: - Views
 
-func relTime(_ d: Date?) -> String {
-  guard let d else { return "" }
-  let s = -d.timeIntervalSinceNow
-  if s < 90 { return "now" }
-  if s < 3600 { return "\(Int(s / 60))m" }
-  if s < 86400 { return "\(Int(s / 3600))h" }
+func relTime(_ d:Date?,now:Date=Date()) -> String {
+  guard let d else {return ""}
+  let s=now.timeIntervalSince(d)
+  if s < -60 {return "future"}
+  if s < 60 {return "now"}
+  if s < 3600 {return "\(Int(s / 60))m"}
+  if s < 86400 {return "\(Int(s / 3600))h \(Int(s / 60) % 60)m"}
   if s < 86400 * 7 { return "\(Int(s / 86400))d" }
   if s < 86400 * 30 { return "\(Int(s / 604800))w" }
   if s < 86400 * 365 { return "\(Int(s / 2592000))mo" }
@@ -1679,7 +1700,11 @@ struct RowView: View {
       if m.display.compact && m.display.showPath { Text(fullDirectory).font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle).frame(minWidth:100,maxWidth:.infinity,alignment:.leading) }
       if m.display.showType { Text(directory ? "Folder" : (item.path as NSString).pathExtension.uppercased()).lineLimit(1).frame(width:48,alignment:.leading) }
       if m.display.showSize { Text(directory ? "—" : sizeValue.map(humanSize) ?? "—").monospacedDigit().frame(width:68,alignment:.trailing) }
-      if m.display.showModified { Text(modifiedValue.map {relTime($0)} ?? "—").monospacedDigit().frame(width:72,alignment:.trailing) }
+      if m.display.showModified {
+        Text(modifiedValue.map {relTime($0)} ?? "—")
+          .monospacedDigit().frame(width:72,alignment:.trailing)
+          .help(modifiedValue.map{DateFormatter.localizedString(from:$0,dateStyle:.medium,timeStyle:.medium)} ?? "Modification date is not indexed")
+      }
     }
     .font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary)
     .padding(.horizontal,14).padding(.vertical,m.display.compact ? 5 : 8)
@@ -1947,7 +1972,6 @@ struct SearchView: View {
       Divider()
       ResultColumnsView()
       ResultSortBar()
-      if m.resultCount>10_000 {ResultNavigationBar()}
       if let error = m.actionError ?? m.errorMessage ?? m.shortcutWarning {
         HStack {
           Text(error).font(.system(size: 11)).foregroundStyle(.red).lineLimit(3)
@@ -2020,6 +2044,13 @@ struct SearchView: View {
         }
         if !m.indexing {
         Spacer()
+        if m.dateCoverageWarning {
+          Label("Dates may be incomplete",systemImage:"clock.badge.exclamationmark")
+            .font(.system(size:10)).foregroundStyle(palette.muted)
+            .help(m.searchNote)
+        }
+        Button {m.refreshResults()} label:{Image(systemName:"arrow.clockwise").frame(width:16,height:16)}
+          .buttonStyle(.plain).help("Refresh results · ⌘R").accessibilityLabel("Refresh results")
         Text(!m.items.isEmpty
           ? m.showingStartupCache ? "\(m.totalMatches ?? m.items.count) cached paths" : "\(m.totalMatches ?? m.items.count)\(m.resultIsProvisional ? "+" : "") results · \(m.lastMs)ms"
           : m.scope.label)
@@ -2158,7 +2189,7 @@ struct HelpView: View {
     ("Actions", "⌘K or Tab · type to filter · → submenu · ← back"),
     ("File", "⌘C path · ⌘⇧C name · ⌘⌥C file · ⌘⌥⇧C contents"),
     ("File 2", "⌘I info · ⌘P pin · ⌘⌫ trash"),
-    ("Tools", "⌘T terminal · ⌘R rebuild index"),
+    ("Tools", "⌘T terminal · ⌘R refresh results · ⌘⇧R rebuild index"),
     ("Scope", "⌘1–⌘6 · ⌘⌥← ⌘⌥→ cycle"),
     ("Query", "ext:md · *.pdf · type:image · !tmp · \"exact\" · a|b"),
     ("Query 2", "audio: duration:<1s · channels:1 · samplerate:>=44.1k"),
@@ -2473,7 +2504,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if let it = m.currentItem { m.openTerminal(it.path) }; return true
     case ([.command], 16):                                        // ⌘Y
       m.performSelected(.preview);return true
-    case ([.command], 15): m.rebuild(); return true               // ⌘R
+    case ([.command], 15): m.refreshResults();return true         // ⌘R
+    case ([.command,.shift], 15): m.rebuild();return true          // ⌘⇧R
     case ([.command], 51):                                        // ⌘⌫
       // Typing: the standard macOS way to delete the whole line.
       // In the results it keeps moving the selected file to the Trash.
@@ -2551,6 +2583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   @objc func showPanel() {
+    model.refreshNewestOnReopen()
     preparePanelFocus()
     panel?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)

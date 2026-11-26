@@ -15,6 +15,29 @@ struct ResultRowWindow {
   }
   func global(_ local:Int)->Int {offset+local}
   func local(_ global:Int)->Int {global-offset}
+  func lastViewportStart(visible:Int)->Int {max(0,total-max(1,visible))}
+  func viewportStart(fraction:Double,visible:Int)->Int {
+    Int((min(1,max(0,fraction))*Double(lastViewportStart(visible:visible))).rounded())
+  }
+}
+
+/// A separate native control represents the entire result set. The embedded
+/// scroll view handles wheel and trackpad movement only within its row window.
+private final class ResultScrollSurface:NSView {
+  let scroll=NSScrollView(),bar=NSScroller()
+  init() {
+    super.init(frame:.zero)
+    bar.scrollerStyle = .legacy
+    bar.setAccessibilityLabel("Scroll all search results")
+    for view in [scroll,bar] as [NSView] {view.translatesAutoresizingMaskIntoConstraints=false;addSubview(view)}
+    NSLayoutConstraint.activate([
+      scroll.leadingAnchor.constraint(equalTo:leadingAnchor),scroll.trailingAnchor.constraint(equalTo:bar.leadingAnchor),
+      scroll.topAnchor.constraint(equalTo:topAnchor),scroll.bottomAnchor.constraint(equalTo:bottomAnchor),
+      bar.trailingAnchor.constraint(equalTo:trailingAnchor),bar.topAnchor.constraint(equalTo:topAnchor),
+      bar.bottomAnchor.constraint(equalTo:bottomAnchor),bar.widthAnchor.constraint(equalToConstant:NSScroller.scrollerWidth(for:.regular,scrollerStyle:.legacy))
+    ])
+  }
+  required init?(coder:NSCoder) {fatalError("Programmatic view only")}
 }
 
 /// Read-only cells let the native table receive mouse selection and drag events.
@@ -42,8 +65,8 @@ struct VirtualResultTable: NSViewRepresentable {
   let row: (FEItem, Int) -> AnyView
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
-  func makeNSView(context: Context) -> NSScrollView {
-    let scroll = NSScrollView()
+  func makeNSView(context: Context) -> NSView {
+    let surface=ResultScrollSurface(),scroll=surface.scroll
     let table = ResultTableView()
     table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("result")))
     table.headerView = nil; table.intercellSpacing = .zero
@@ -60,21 +83,22 @@ struct VirtualResultTable: NSViewRepresentable {
     }
     table.setAccessibilityLabel("All search results")
     m.focusResultsField = { [weak table] in if let table {table.window?.makeFirstResponder(table)} }
-    scroll.documentView = table; scroll.hasVerticalScroller = true
-    scroll.hasHorizontalScroller = false; scroll.autohidesScrollers = false
-    scroll.scrollerStyle = .legacy
-    scroll.contentView.postsBoundsChangedNotifications = true
-    context.coordinator.observe(scroll)
-    return scroll
+    scroll.documentView = table;scroll.hasVerticalScroller=false
+    scroll.hasHorizontalScroller=false
+    scroll.contentView.postsBoundsChangedNotifications=true
+    context.coordinator.observe(surface)
+    return surface
   }
-  func updateNSView(_ scroll: NSScrollView, context: Context) {
-    context.coordinator.parent = self
-    context.coordinator.update(scroll)
+  func updateNSView(_ view:NSView,context:Context) {
+    guard let surface=view as? ResultScrollSurface else {return}
+    context.coordinator.parent=self
+    context.coordinator.update(surface.scroll)
   }
 
   @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     var parent: VirtualResultTable
-    private var observation: NSObjectProtocol?
+    private var observation:NSObjectProtocol?
+    private weak var surface:ResultScrollSurface?
     private var identity = -1, revision = -1, keyboard = -1
     private var selected = -1, display: DisplayPreferences?, pins: [String] = []
     private var selection=IndexSet()
@@ -83,7 +107,10 @@ struct VirtualResultTable: NSViewRepresentable {
     private var menuActions:[String:()->Void]=[:]
     init(_ parent: VirtualResultTable) { self.parent = parent }
     deinit { if let observation { NotificationCenter.default.removeObserver(observation) } }
-    func observe(_ scroll: NSScrollView) {
+    fileprivate func observe(_ surface:ResultScrollSurface) {
+      self.surface=surface
+      surface.bar.target=self;surface.bar.action=#selector(moveGlobalScroller(_:))
+      let scroll=surface.scroll
       observation = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self, weak scroll] _ in
         MainActor.assumeIsolated { if let scroll { self?.requestViewport(scroll) } }
       }
@@ -154,6 +181,37 @@ struct VirtualResultTable: NSViewRepresentable {
       }
       return menu
     }
+    private func visibleRows(_ scroll:NSScrollView,_ table:NSTableView)->Int {
+      max(1,Int(scroll.contentView.bounds.height/max(1,table.rowHeight+table.intercellSpacing.height)))
+    }
+    private func visibleSelection()->IndexSet {
+      IndexSet(parent.m.selectedRows.intersection(IndexSet(integersIn:window.offset..<(window.offset+window.count))).map{window.local($0)})
+    }
+    @objc private func moveGlobalScroller(_ sender:NSScroller) {
+      guard let scroll=surface?.scroll,let table=scroll.documentView as? NSTableView,window.total>0,!updating else {return}
+      let visible=visibleRows(scroll,table)
+      let first=window.offset+max(0,table.rows(in:scroll.contentView.bounds).location == NSNotFound
+        ? 0 : table.rows(in:scroll.contentView.bounds).location)
+      let requested:Int
+      switch sender.hitPart {
+      case .decrementLine: requested=first-1
+      case .incrementLine: requested=first+1
+      case .decrementPage: requested=first-max(1,visible-1)
+      case .incrementPage: requested=first+max(1,visible-1)
+      default: requested=window.viewportStart(fraction:sender.doubleValue,visible:visible)
+      }
+      let target=max(0,min(requested,window.lastViewportStart(visible:visible)))
+      updating=true
+      let start=window.offset
+      window.include(target+visible-1,total:window.total)
+      if window.local(target)<0 {window.include(target,total:window.total)}
+      if window.offset != start {table.reloadData();table.selectRowIndexes(visibleSelection(),byExtendingSelection:false)}
+      let local=window.local(target)
+      scroll.contentView.scroll(to:NSPoint(x:0,y:table.rect(ofRow:local).minY))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      updating=false
+      requestViewport(scroll,slide:false)
+    }
     func update(_ scroll: NSScrollView) {
       guard let table = scroll.documentView as? NSTableView else { return }
       updating = true; defer { updating = false }
@@ -162,7 +220,7 @@ struct VirtualResultTable: NSViewRepresentable {
       if identity != model.resultIdentity {window.offset=0}
       window.include(keyboard != model.keyboardSelection ? model.selected : window.offset,total:model.resultCount)
       let shifted=oldOffset != window.offset
-      table.setAccessibilityHelp("Results \(window.offset+1)–\(window.offset+window.count) of \(model.resultCount). Use First, Last or Go to result to jump; scrolling continues into adjacent ranges.")
+      table.setAccessibilityHelp("Scroll the full list of \(model.resultCount) results. Home and End jump to the first and last result.")
       let height = (model.display.compact ? max(28, model.display.fontSize + 15) : max(44, model.display.fontSize * 2 + 22)) + (model.hasResultGroups ? 20 : 0)
       if table.rowHeight != height { table.rowHeight = height }
       if identity != model.resultIdentity || shifted {
@@ -176,8 +234,7 @@ struct VirtualResultTable: NSViewRepresentable {
           table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<min(window.count, NSMaxRange(visible))), columnIndexes: IndexSet(integer: 0))
         }
       }
-      let visibleSelection=model.selectedRows.intersection(IndexSet(integersIn:window.offset..<(window.offset+window.count)))
-      let valid=IndexSet(visibleSelection.map{window.local($0)})
+      let valid=visibleSelection()
       if table.selectedRowIndexes != valid {table.selectRowIndexes(valid,byExtendingSelection:false)}
       if keyboard != model.keyboardSelection {
         keyboard = model.keyboardSelection
@@ -185,26 +242,35 @@ struct VirtualResultTable: NSViewRepresentable {
       }
       if model.resultFocused,!model.showOptions,!model.editingColumnFilter,!model.showActions,!model.showHelp,
         let window=table.window,window.firstResponder !== table {window.makeFirstResponder(table)}
-      requestViewport(scroll)
+      requestViewport(scroll,slide:false)
     }
-    private func requestViewport(_ scroll: NSScrollView) {
-      guard let table = scroll.documentView as? NSTableView, parent.m.resultCount > 0 else { return }
+    private func requestViewport(_ scroll:NSScrollView,slide:Bool=true) {
+      guard let table=scroll.documentView as? NSTableView,window.count>0 else {surface?.bar.isEnabled=false;return}
       let range = table.rows(in: scroll.contentView.bounds)
       guard range.location != NSNotFound, range.length > 0 else { return }
       let first=window.global(range.location),last=min(parent.m.resultCount,window.global(NSMaxRange(range)))
-      if !updating,window.total>ResultRowWindow.capacity {
+      if !updating,slide,window.total>ResultRowWindow.capacity {
         let direction = range.location<40 && window.offset>0 ? -1 : NSMaxRange(range)>window.count-40 && window.offset+window.count<window.total ? 1 : 0
         if direction != 0 {
           updating=true
+          let inset=scroll.contentView.bounds.minY-table.rect(ofRow:range.location).minY
           window.offset=max(0,min(window.offset+direction*ResultRowWindow.capacity/2,window.total-ResultRowWindow.capacity))
           table.reloadData()
-          table.selectRowIndexes(IndexSet(parent.m.selectedRows.intersection(IndexSet(integersIn:window.offset..<(window.offset+window.count))).map{window.local($0)}),byExtendingSelection:false)
-          scroll.contentView.scroll(to:NSPoint(x:0,y:table.rect(ofRow:window.local(first)).minY))
+          table.selectRowIndexes(visibleSelection(),byExtendingSelection:false)
+          scroll.contentView.scroll(to:NSPoint(x:0,y:table.rect(ofRow:window.local(first)).minY+inset))
           scroll.reflectScrolledClipView(scroll.contentView)
           updating=false
         }
       }
-      parent.m.requestResults(first..<last)
+      if let bar=surface?.bar {
+        let visible=visibleRows(scroll,table),end=window.lastViewportStart(visible:visible)
+        bar.isEnabled=end>0
+        bar.knobProportion=min(1,Double(visible)/Double(window.total))
+        bar.doubleValue=end>0 ? min(1,Double(first)/Double(end)) : 0
+      }
+      // Reloads, selection synchronization and clip-view moves may notify
+      // reentrantly. Only the final viewport should enqueue page work.
+      if !updating || !slide {parent.m.requestResults(first..<last)}
     }
   }
 }

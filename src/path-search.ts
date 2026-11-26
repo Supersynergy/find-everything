@@ -309,6 +309,50 @@ export function syncSearch(index:string,interactive=false,budgetMs=0):PendingSea
   } finally {try{db?.close();}finally{live.close();release?.();}}
 }
 
+/** The journal can record a gap, so the head of the saved date order can
+ * contain old timestamps for still-active files. Verify a small cohort on
+ * demand before ordering the first page. Neither membership nor coverage is
+ * inferred from these checks, and nothing is scheduled in the background. */
+const recentPropertyChecks=new Map<string,number>();
+export function refreshRecentProperties(index:string) {
+  const reader=openReady(index);if(!reader)return;
+  const now=performance.now();
+  if(now-(recentPropertyChecks.get(index)??-Infinity)<15_000)return;
+  if(recentPropertyChecks.size>=16)recentPropertyChecks.delete(recentPropertyChecks.keys().next().value!);
+  recentPropertyChecks.set(index,now);
+  const file=searchIndexPath(index),identity=fs.statSync(file),source=getMeta(reader,'source');
+  const recent=reader.query(`SELECT f.id,f.parent,f.name,d.path||f.name AS path,f.size,f.mtime FROM files f INDEXED BY file_modified
+    CROSS JOIN directories d ON d.id=f.parent WHERE f.mtime IS NOT NULL ORDER BY f.mtime DESC,f.id DESC LIMIT 64`).all() as {id:number;parent:number;name:string;path:string;size:number|null;mtime:number}[];
+  const updates:{row:typeof recent[number];size:number;mtime:number}[]=[];
+  for(const row of recent){
+    if(performance.now()-now>100)break;
+    if(row.path.startsWith('/Volumes/')||row.path.startsWith('/net/')||
+      row.path.startsWith(path.join(process.env.HOME??'','Library/CloudStorage')+'/'))continue;
+    try{
+      const stat=fs.lstatSync(row.path);
+      if(stat.isFile()&&(stat.size!==row.size||stat.mtimeMs!==row.mtime))updates.push({row,size:stat.size,mtime:stat.mtimeMs});
+    }catch{/* Missing or inaccessible paths remain the responsibility of the journal. */}
+  }
+  if(!updates.length)return;
+  let release:(()=>void)|undefined,db:Database|undefined;
+  try{
+    release=acquireLock(file+'.lock');
+    const current=fs.statSync(file);
+    if(current.dev!==identity.dev||current.ino!==identity.ino||source!==baseStamp(index))return;
+    db=new Database(file);db.exec('PRAGMA busy_timeout=50; PRAGMA cache_size=-1024');
+    if(getMeta(db,'source')!==source)return;
+    const update=db.query('UPDATE files SET size=?,mtime=? WHERE id=? AND parent=? AND name=? AND size IS ? AND mtime IS ?');
+    db.transaction(()=>{
+      let changed=0;
+      for(const {row,size,mtime} of updates){update.run(size,mtime,row.id,row.parent,row.name,row.size,row.mtime);changed+=directChanges(db!);}
+      if(changed)setMeta(db!,'propertiesRevision',Number(getMeta(db!,'propertiesRevision'))+1);
+    })();
+  }catch(e){
+    // An active journal writer wins. Search can still use its saved snapshot.
+    if(!/busy|locked|another process holds/i.test(String(e.message)))throw e;
+  }finally{try{db?.close();}finally{release?.();}}
+}
+
 export async function indexProperties(index:string,maxFiles=10000,seconds=60) {
   if(!openReady(index)){const result=await prepareSearch(index,seconds);if(!result.ready)return {...result,propertiesPending:true};}
   syncSearch(index);

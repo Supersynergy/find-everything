@@ -11,7 +11,7 @@ import { liveRevisionFor, liveStatus } from "./delta";
 import { startLiveProcess } from "./live-process";
 import {defaultIndex} from './catalog';
 import {favoritesFile} from './file-filters';
-import { searchPrepared, searchStreaming, syncSearch, overlayPending, pendingFilenamePage, canReadPendingLiteral, exactPendingLiteral, searchIndexPath,prepareSearch,indexProperties,preparedRevision } from './path-search';
+import { searchPrepared, searchStreaming, syncSearch, overlayPending, pendingFilenamePage, refreshRecentProperties, canReadPendingLiteral, exactPendingLiteral, searchIndexPath,prepareSearch,indexProperties,preparedRevision } from './path-search';
 import {SearchProcess,SearchWork,searchedCacheKey} from './search-process';
 import {SearchCache,preparedFileStamp} from './search-cache';
 import {learnedSelections,learningFile} from './search-learning';
@@ -24,7 +24,11 @@ import {searchMeaning,meaningPath} from './instantfind';
 import {instantEncoder} from './instantfind-worker';
 
 const FINAL_SYNC_BUDGET_MS=Number(process.env.FE_FINAL_SYNC_BUDGET_MS)>0?Number(process.env.FE_FINAL_SYNC_BUDGET_MS):3000;
-export const VERSION = "0.3.51";
+export const VERSION = "0.3.52";
+function broadNewest(pq:ReturnType<typeof parseQuery>){
+  return pq.sort==='new'&&!pq.fuzzy.length&&!pq.constraints.length&&!pq.sizeFilter&&!pq.dmFilter&&pq.favorites===undefined&&!pq.omit?.length&&
+    pq.content===undefined&&pq.meaning===undefined&&!pq.semantic&&!pq.mediaFilters.length;
+}
 function learningStamp(){try{const s=fs.statSync(learningFile());return `${s.mtimeMs}:${s.size}:${Math.floor(Date.now()/3600000)}`;}catch(e){if(e.code==='ENOENT')return 'none';throw e;}}
 
 /** Adds the watcher and age envelope. It stays separate from the snapshot body so a
@@ -97,6 +101,9 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
         // prepared lookup plus the verified recent journal while the background drain continues.
         const behind=pending;
         if(page)return {query,normalizedQuery,index,...page,snapshotId:page.snapshotId+':relevance-v1:'+learningStamp(),warnings:[...page.warnings,...learningWarnings],stale:page.engine==='sqlite-journal'?Date.now()-fs.statSync(indexPathFor(index)).mtimeMs>Number(opts.indexMaxAgeMinutes)*60000:true,elapsedMs:Math.round(performance.now()-started)};
+        if(verifyFilename&&!preview&&offset===0&&broadNewest(parsed)){
+          try{refreshRecentProperties(index);}catch(e){learningWarnings.push(`Recent timestamp check unavailable: ${String(e.message).slice(0,160)}`);}
+        }
         prepared=searchPrepared(index,parsed,limit,offset,preview);
         if(behind&&prepared&&!preview)prepared=overlayPending(index,parsed,limit,offset,prepared,behind);
         acceleratorProblem=undefined;break;}
@@ -198,7 +205,7 @@ export function createApi(token: string, localSocket = false, warmSearch = true)
     // A finalized filename query can observe changes without an index revision.
     const parsed=parseQuery(normalizedQuery);
     // Spotlight and per-file verification can change independently of our DB revisions.
-    const onDemand=!work.phase&&(!!filenameNeedle(parsed)||parsed.match==='contents'&&!!bodyTermGroups(parsed).length);
+    const onDemand=!work.phase&&(!!filenameNeedle(parsed)||work.offset===0&&broadNewest(parsed)||parsed.match==='contents'&&!!bodyTermGroups(parsed).length);
     const key=cacheContext(work).key,hit=onDemand?undefined:cache.get(key);
     if(hit)return {...presentSearch({...hit,query,normalizedQuery},index),elapsedMs:Math.round(performance.now()-started),cacheHit:true};
     const data = await reader.search(work,signal);

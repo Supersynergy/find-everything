@@ -27,7 +27,8 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
   var lastAction=""
   private let fixtures=[FEItem(path:"/tmp/fe-test-a.mp3"),FEItem(path:"/tmp/fe-test-b.mp3"),FEItem(path:"/tmp/fe-test-c.mp3")]
   func cachedResult(at row:Int)->FEItem? {fixtures.indices.contains(row) ? fixtures[row] : nil}
-  func requestResults(_ range:Range<Int>) {}
+  var viewport=0..<0
+  func requestResults(_ range:Range<Int>) {viewport=range}
   func selectRows(_ rows:IndexSet,lead:Int) {selectedRows=rows;selected=lead}
   func openSelection(with application:URL?=nil) {lastAction="open"}
   func chooseApplicationForSelection() {lastAction="choose"}
@@ -103,8 +104,28 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
     var rowWindow=ResultRowWindow();rowWindow.include(68_903_789,total:68_903_790)
     precondition(rowWindow.global(rowWindow.local(68_903_789))==68_903_789 && rowWindow.count==10_000)
     rowWindow.include(0,total:68_903_790);precondition(rowWindow.offset==0)
-    print("Native table: bounded 69M-row window and global last-result navigation pass")
+    guard let bar=findBar(host),let action=bar.action,let scroll=table.enclosingScrollView else {fatalError("Global scrollbar missing")}
+    precondition(!scroll.hasVerticalScroller,"Do not expose a second, local scrollbar")
+    bar.doubleValue=0.5
+    precondition(app.sendAction(action,to:bar.target,from:bar))
+    precondition(abs(model.viewport.lowerBound-34_451_895)<40,"Dragging halfway must fetch the middle of the real list")
+    let oldVisible=table.rows(in:scroll.contentView.bounds)
+    let expectedEdge=model.viewport.lowerBound-oldVisible.location+9_983
+    scroll.contentView.scroll(to:NSPoint(x:0,y:table.rect(ofRow:9_983).minY))
+    precondition(abs(model.viewport.lowerBound-expectedEdge)<3,"Wheel crossing the cache boundary preserves the global position")
+    bar.doubleValue=1
+    precondition(app.sendAction(action,to:bar.target,from:bar))
+    precondition(model.viewport.contains(68_903_789),"Dragging to the bottom reaches the last result without 10k clicks")
+    bar.doubleValue=0
+    precondition(app.sendAction(action,to:bar.target,from:bar) && model.viewport.lowerBound==0)
+    precondition(table.numberOfRows==10_000)
+    print("Native table: bounded 69M-row window, global scrollbar and continuous wheel transitions pass")
     print("Native table: hit testing, focus hook, extended selection, context actions and stale-result guard pass")
+  }
+  @MainActor static func findBar(_ view:NSView)->NSScroller? {
+    if let bar=view as? NSScroller {return bar}
+    for child in view.subviews {if let bar=findBar(child) {return bar}}
+    return nil
   }
   @MainActor static func findTable(_ view:NSView)->NSTableView? {
     if let table=view as? NSTableView {return table}

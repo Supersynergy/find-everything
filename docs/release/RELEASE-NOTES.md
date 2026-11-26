@@ -1,4 +1,8 @@
-# Find Everything 0.3.51 · Apple Silicon build
+# Find Everything 0.3.52 · Apple Silicon build
+
+The scrollbar reaches every result in the saved index. There are no manual 10,000-row steps. The app loads only the rows around the viewport; Home and End still jump to the boundaries.
+
+The newest-first view verifies a bounded set of cached file dates on demand. Dates use minute precision for the first day and show the exact local time on hover. If the journal reports a gap, the view warns that dates may be incomplete. ⌘R refreshes results without a full rescan; ⌘⇧R keeps the explicit rebuild action.
 
 Login opens Find Everything through Launch Services instead of launching a second app process. New settings default to live watching off. With live watching off, the app-owned search service exits after 60 seconds without requests. The regular CLI service still defaults to 300 seconds.
 

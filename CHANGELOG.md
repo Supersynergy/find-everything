@@ -1,3 +1,9 @@
+## 0.3.52
+
+- The results scrollbar spans the full list while retaining a bounded table and page cache.
+- Opening or refreshing a newest-first result list rechecks a small set of indexed file timestamps, shows journal gaps, and displays minute precision and exact timestamp tooltips.
+- ⌘R refreshes results; ⌘⇧R still opens the index rebuild action.
+
 ## 0.3.51
 
 - Login opens the app through Launch Services, which reuses a running copy.

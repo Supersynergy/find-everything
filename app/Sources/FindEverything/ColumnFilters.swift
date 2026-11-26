@@ -126,25 +126,3 @@ struct ColumnFilterRow: View {
     editing=false
   }
 }
-
-
-struct ResultNavigationBar:View {
-  @EnvironmentObject var m:Model
-  @State private var target=""
-  @FocusState private var editing:Bool
-  var body:some View {
-    HStack(spacing:8) {
-      Button("First") {m.jumpBoundary(last:false)}
-      Button("Previous 10,000") {m.select(m.selected-10_000,trigger:.keyboard)}
-      Text("\(m.selected+1) / \(m.resultCount)").monospacedDigit()
-      Button("Next 10,000") {m.select(m.selected+10_000,trigger:.keyboard)}
-      Button("Last") {m.jumpBoundary(last:true)}
-      Spacer(minLength:0)
-      TextField("Go to result",text:$target).frame(width:95).focused($editing).onSubmit {jump()}.accessibilityLabel("Go to result number")
-      Button("Go") {jump()}.disabled(Int(target)==nil)
-    }.font(.system(size:11)).padding(.horizontal,14).padding(.vertical,5)
-      .onChange(of:editing) {m.editingColumnFilter=$0}
-      .onDisappear {m.editingColumnFilter=false}
-  }
-  private func jump() {if let number=Int(target),number>0 {m.select(number-1,trigger:.keyboard);editing=false}}
-}

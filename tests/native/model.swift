@@ -219,6 +219,10 @@ import SwiftUI
     actions[0].performClick(nil)
     precondition(SearchQueryOptions.value("ext",in:filter.query)=="flac;wav","Apply must not restore the old filter")
     filter.testCancelSearch()
+    let now=Date(timeIntervalSince1970:1_800_000_000)
+    precondition(relTime(now.addingTimeInterval(-3601),now:now)=="1h 0m")
+    precondition(relTime(now.addingTimeInterval(-7000),now:now)=="1h 56m")
+    precondition(relTime(now.addingTimeInterval(180),now:now)=="future")
     print("Native model: snapshot safety, preserved selections, preview paging, focus, web fallback and filter synchronization pass")
   }
   @MainActor static func settleUI() {RunLoop.current.run(until:Date(timeIntervalSinceNow:0.15))}
