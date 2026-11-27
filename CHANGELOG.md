@@ -1,3 +1,8 @@
+## 0.3.54
+
+- Add a read-only, on-demand Storage Inspector with folder tree and treemap, largest items, name and size filtering, extension breakdown, volume space and duplicate-file grouping.
+- Add portable storage commands with JSON/NUL output, report comparison, focused command help and use over existing SSH, without a new listener.
+
 ## 0.3.53
 
 - Scheduled journal windows start the native event stream without a search service. They avoid startup journal counts and background media work.

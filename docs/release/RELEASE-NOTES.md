@@ -1,4 +1,8 @@
-# Find Everything 0.3.53 · Apple Silicon build
+# Find Everything 0.3.54 · Apple Silicon build
+
+Open the Storage Inspector from the drive icon or Actions. It runs only after you select a folder and confirm analysis. Find large folders, browse a tree or treemap, group file types, inspect volume space and verify duplicate contents without sending files to Trash.
+
+The same tools are available as `fe space` in the macOS and Linux CLI. Export JSON tree reports and compare them later without reading the folders again. `fe remote` uses SSH to run the tools or query an existing saved index on another machine. It does not start a listener. Use `fe help space`, `fe help remote` and `fe help server` for examples.
 
 The existing scheduled journal window starts directly, keeps its saved cursor and skips search, media extraction and maintenance. The login schedule and maximum window are unchanged.
 

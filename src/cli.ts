@@ -6,6 +6,9 @@ import { canonicalPaths, pathIndexName, profiles, removeProfile, saveProfile,def
 import { EngineOpts, FD, RG, FZF, OPEN_CMD, INDEX_DIR, SCOPES, HOME, IS_MAC,
   ensureIndex, rebuildIndex, humanBytes, indexPathFor, openPath, indexStatus, effectiveOptions, scopePaths, stopChildren, track,parseQuery } from "./engine";
 import { completions } from "./completions";
+import {runSpace} from './space-command';
+import {readRemote,runRemote} from './remote-cli';
+import {commandHelp,helpTopics} from './cli-help';
 import { shellCommand } from "./shell";
 import { serveApi, serveMcp, serveSearchWorker, searchFiles, VERSION } from "./services";
 import { enrichMedia, repairMedia } from "./media";
@@ -130,6 +133,12 @@ const HELP = `fe — Find Everything ${VERSION}
   fe completions bash|zsh|fish    print shell completion script
   fe serve [--port 39217]        token-protected HTTP API on 127.0.0.1
   fe mcp                        MCP server over stdio
+  fe remote HOST -- COMMAND     use an existing SSH account, no new listener
+  fe space tree|top|find|extensions|duplicates|volume PATH
+  fe space compare BEFORE.json AFTER.json
+                                read-only size/structure tools; no index required
+  fe help space|search|remote|server|output|maintenance
+                                focused examples and flags
   fe enrich --index NAME        extract changed media metadata, within a budget
   fe repair-media --index NAME  retry unknown audio once per reader/file version
   fe query-help                 single-line smart fields and examples
@@ -203,13 +212,14 @@ function selection(flags: Flags): { scope: string; opts: EngineOpts } {
   return { scope, opts: effectiveOptions(scope, flags.opts) };
 }
 
-async function cmdSearch(q: string, flags: Flags): Promise<void> {
+async function cmdSearch(q: string, flags: Flags,remote=false): Promise<void> {
   if(flags.literal)q='literal:'+JSON.stringify(q);
   const { scope, opts } = selection(flags);
+  if(remote&&!fs.existsSync(indexPathFor(scope)))throw Error('No saved remote index; create it separately on the server');
   if (flags.socket && (flags.paths.length || flags.fresh || Object.keys(flags.opts).length)) throw new Error("Socket searches use saved index settings; refresh separately or omit --socket");
   const result = flags.socket
     ? await socketRequest(flags.socket, `/v1/search?${new URLSearchParams({ q, index: scope, limit: String(flags.limit), offset: String(flags.offset) })}`)
-    : await searchFiles(q, scope, flags.limit, opts, flags.fresh, flags.snapshot, flags.offset).finally(()=>{closeSoundWorker();instantEncoder.close();});
+    : await searchFiles(q, scope, flags.limit, opts, flags.fresh, flags.snapshot, flags.offset,!remote).finally(()=>{closeSoundWorker();instantEncoder.close();});
   if (flags.json) return void console.log(JSON.stringify(result));
   for (const warning of result.warnings || []) console.error(`fe: ${warning}`);
   for (const p of result.paths) process.stdout.write(flags.tui ? `${p}\t${path.basename(p)}  ${path.dirname(p).replace(HOME, "~")}\n` : p + (flags.nul ? "\0" : "\n"));
@@ -295,11 +305,21 @@ async function watchIndex(flags: Flags): Promise<void> {
   stopLive = await startLive([scope],flags.interval*1000);
 }
 
-async function main(): Promise<void> {
-  const { pos, flags } = parseFlags(process.argv.slice(2));
+async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
+  if(!remote&&argv[0]==='_remote-read'){
+    if(argv.length!==1)throw Error('Unexpected remote arguments');
+    return main(await readRemote(),true);
+  }
+  if(argv[0]==='space')return runSpace(argv.slice(1));
+  if(!remote&&argv[0]==='remote')return runRemote(argv.slice(1));
+  const { pos, flags } = parseFlags(argv);
   if (flags.version) return void console.log(`fe ${VERSION}`);
   const [cmd, ...rest] = pos;
-  if (flags.help || cmd === "help") return void console.log(HELP);
+  if (flags.help || cmd === "help"){
+    const [topic,subtopic]=cmd==='help'?rest:pos;
+    if(flags.json)return void console.log(JSON.stringify(topic?{topic,help:commandHelp(topic,subtopic)}:{topics:helpTopics,help:HELP}));
+    return void console.log(topic?commandHelp(topic,subtopic):HELP);
+  }
   switch (cmd) {
     case '_directory-list':return directoryListingChild(rest[0]);
     case '_search-worker':return serveSearchWorker();
@@ -341,7 +361,7 @@ async function main(): Promise<void> {
       const result = await indexSounds(scope, flags.query, flags.maxFiles, flags.seconds);
       console.log(JSON.stringify(result)); return;
     }
-    case "search": return cmdSearch(rest.length?rest.join(" "):flags.query, flags);
+    case "search": return cmdSearch(rest.length?rest.join(" "):flags.query, flags,remote);
     case 'explain':{
       const {scope}=selection(flags),query=rest.length?rest.join(' '):flags.query;
       const normalizedQuery=normalizeQuery(flags.literal?'literal:'+JSON.stringify(query):query),parsed=parseQuery(normalizedQuery);

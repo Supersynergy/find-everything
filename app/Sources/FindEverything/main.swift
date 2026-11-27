@@ -136,6 +136,12 @@ final class Model: ObservableObject {
   @Published var windowMode = UserDefaults.standard.bool(forKey: "windowMode")
   @Published var showDockIcon = UserDefaults.standard.object(forKey:"showDockIcon") as? Bool ?? true
   @Published var showOptions = false
+  @Published var showStorageInspector=false
+  var storageRoot:String {
+    guard let item=currentItem else {return NSHomeDirectory()}
+    let path=item.path
+    return item.indexedDirectory==true || path.hasSuffix("/") ? path : (path as NSString).deletingLastPathComponent
+  }
   @Published var columnFilter:ResultColumn?
   @Published var showSortBar=false
   @Published var editingColumnFilter=false
@@ -1569,6 +1575,7 @@ final class Model: ObservableObject {
       },
       ActItem(title: "Toggle Details", hint: "⌘D") { m, _ in m.showDetail.toggle() },
       ActItem(title: "Switch Window / Popup", hint: "⌘⇧W") { m, _ in m.toggleWindowMode?() },
+      ActItem(title: "Storage Inspector…", hint: "") {m,_ in m.showStorageInspector=true},
       ActItem(title: "Index Media Properties", hint: "") { m, _ in m.enrich() },
       ActItem(title: "Copy Performance Diagnostics", hint: "") { m, _ in
         let payload: [String: Any] = ["events": m.interactionEvents, "lastSearchMs": m.lastMs,
@@ -1923,7 +1930,7 @@ struct SearchView: View {
               for: NSWindow.didBecomeKeyNotification)
           ) { note in
             guard let window=note.object as? NSWindow,window === AppDelegate.shared?.panel,
-              !m.showOptions,m.columnFilter == nil else {return}
+              !m.showOptions,!m.showStorageInspector,m.columnFilter == nil else {return}
             if m.resultFocused {m.focusResults()} else {m.focusSearch()}
           }
         Picker("", selection: $m.scope) {
@@ -1963,6 +1970,11 @@ struct SearchView: View {
           .buttonStyle(.borderless)
           .accessibilityLabel(m.windowMode ? "Switch to popup mode" : "Switch to window mode")
           .help("Switch window / popup · ⌘⇧W")
+        Button {m.showStorageInspector=true} label:{Image(systemName:"internaldrive")}
+          .buttonStyle(.borderless).accessibilityLabel("Storage Inspector").help("Analyze disk usage in a folder")
+          .sheet(isPresented:$m.showStorageInspector,onDismiss:{m.focusSearch()}) {
+            SpaceInspector(executable:m.fePath,initialRoot:m.storageRoot)
+          }
         Button { m.showOptions.toggle() } label: { Image(systemName: "gearshape") }
           .buttonStyle(.borderless).accessibilityLabel("Search options")
           .help("Options · ⌘,")
