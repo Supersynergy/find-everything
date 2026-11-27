@@ -34,10 +34,12 @@ final class Watched {
   static let replayBudget: TimeInterval = 30
   var history = true; var seen = 0; let deadline = Date().addingTimeInterval(Watched.replayBudget)
   var stream: FSEventStreamRef?
-  init(_ config: Root, _ relative: String, _ uuid: String, _ device: dev_t) {
+  init(_ config: Root, _ relative: String, _ uuid: String, _ device: dev_t, _ savedCursor: UInt64?) {
     root=config.path; self.relative=relative; self.uuid=uuid; self.device=device
     excludes=config.excludes ?? []
-    targets=(config.targets ?? []).map { ($0.name,$0.paths,FSEventsGetLastEventIdForDeviceBeforeTime(device,$0.since)) }
+    // A saved shared cursor already covers unchanged targets. Do not repeat
+    // historical date-to-event-ID lookups at every scheduled start.
+    targets=(config.targets ?? []).map { ($0.name,$0.paths,savedCursor ?? FSEventsGetLastEventIdForDeviceBeforeTime(device,$0.since)) }
   }
 }
 var contexts: [Watched] = []
@@ -102,10 +104,14 @@ do {
     let full=String(cString:physical)
     guard full==mountPath || mountPath=="/" || full.hasPrefix(mountPath+"/") else { emit(["root":item.path,"gap":"Root is outside its volume mount"]);continue }
     let relative=full==mountPath ? "" : String(full.dropFirst(mountPath.count + (mountPath=="/" ? 0 : 1)))
-    var since=FSEventsGetLastEventIdForDeviceBeforeTime(st.st_dev,item.since), gap:String?
-    if let cursor=item.cursor,item.uuid==uuid,let id=UInt64(cursor) { since=id }
-    else if item.uuid != nil { gap="Volume identity changed" }
-    let w=Watched(item,relative,uuid,st.st_dev);contexts.append(w)
+    let saved=item.uuid==uuid ? item.cursor.flatMap(UInt64.init).flatMap{$0>0 ? $0 : nil} : nil
+    // On a scheduled start, an absent/incompatible cursor for an old base
+    // must not spend the whole window looking for days of lost history.
+    let oldWindow = ProcessInfo.processInfo.environment["FE_LIVE_STANDBY"]=="1" &&
+      saved==nil && Date().timeIntervalSince1970-item.since>1200
+    var since=saved ?? (oldWindow ? 0 : FSEventsGetLastEventIdForDeviceBeforeTime(st.st_dev,item.since)), gap:String?
+    if item.uuid != nil && saved==nil {gap="Volume identity changed or cursor unavailable"}
+    let w=Watched(item,relative,uuid,st.st_dev,oldWindow ? 0 : saved);contexts.append(w)
     if since==0 { since=UInt64(kFSEventStreamEventIdSinceNow);gap="Journal history unavailable; explicit reconciliation required";w.history=false }
     guard start(w,since) else { emit(["root":item.path,"gap":"Cannot start volume event stream"]);continue }
     var ready:[String:Any]=["root":item.path,"uuid":uuid,"ready":true]

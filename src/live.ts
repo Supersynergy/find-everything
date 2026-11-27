@@ -23,12 +23,18 @@ const helper = () => process.env.FE_EVENTS_HELPER || path.join(HOME,"Application
 type Event = { path: string; flags: number; scopes?:string[] };
 
 const DRAIN_BUDGET_MS=300,DRAIN_INTERVAL_MS=250;
-export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>boolean=()=>true) {
+type Scheduled={ready:(root:string)=>void;stage:(label:string)=>void};
+export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>boolean=()=>true,scheduled?:Scheduled) {
   fs.mkdirSync(INDEX_DIR,{recursive:true,mode:0o700});
   const binary = helper(); if (!binary || process.platform !== "darwin") throw new Error("macOS fe-events helper is required for persistent incremental indexing");
-  const release = acquireLock(livePath()+".lock"), db = openLive();
-  db.query("UPDATE jobs SET failures=0,retryAt=0 WHERE failures>0").run();
-  initDirectoryRetries(db);
+  scheduled?.stage('journal open');
+  const release=acquireLock(livePath()+".lock");
+  let db:Database;
+  try{
+    db=openLive();
+    if(!scheduled)db.query("UPDATE jobs SET failures=0,retryAt=0 WHERE failures>0").run();
+    initDirectoryRetries(db);
+  }catch(e){release();throw e;}
   let draining = false;
   let stopped = false, running = false, timer: ReturnType<typeof setTimeout> | undefined, jobsTimer: ReturnType<typeof setTimeout>;
   let child: ReturnType<typeof spawn>, lines: ReturnType<typeof createInterface>;
@@ -51,7 +57,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
   }
   const mergeScopes=new Set<string>();
   function scheduleMerge(wait=25){
-    if(stopped||maintenance||!mergeScopes.size)return;
+    if(scheduled||stopped||maintenance||!mergeScopes.size)return;
     maintenance=setTimeout(()=>{
       maintenance=undefined;
       const name=mergeScopes.values().next().value;
@@ -76,7 +82,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
   let recovering=false;
   let recoveryIndex=0;
   const retryTimer=setInterval(()=>{
-    if(stopped||recovering||!scopeList.length)return;
+    if(scheduled||stopped||recovering||!scopeList.length)return;
     const scopes=scopeList;
     for(let n=0;n<scopes.length;n++){
       const scope=scopes[recoveryIndex++%scopes.length];
@@ -93,7 +99,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
   // A prepared lookup that trails the journal catches up in short, bounded slices. One unbounded sync
   // would hold this process (and every query) for as long as the backlog is long.
   const drainTimer=setInterval(()=>{
-    if(stopped||draining||!canSyncSearch())return;
+    if(scheduled||stopped||draining||!canSyncSearch())return;
     draining=true;
     try{for(const scope of scopeList)if(scope.exists&&syncSearch(scope.name,false,DRAIN_BUDGET_MS))break;}
     catch(e){console.error(`fe: lookup catch-up paused: ${String(e.message).slice(0,200)}`);}
@@ -101,7 +107,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
   },DRAIN_INTERVAL_MS);
   drainTimer.unref();
   const discovery=setInterval(()=>{
-    if(stopped)return;
+    if(scheduled||stopped)return;
     try{
       for(const scope of scopeList)if(db.query('SELECT 1 FROM merge_queue WHERE scope=?').get(scope.name))mergeScopes.add(scope.name);
       scheduleMerge();
@@ -128,7 +134,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
   let catalogWatch: fs.FSWatcher, indexWatch: fs.FSWatcher;
   const problem = (name: string, text: string) => db.query("UPDATE scopes SET problem=? WHERE name=? AND (problem IS NULL OR problem<>?)").run(text,name,text);
   async function jobs() {
-    if (stopped || running) return;
+    if (scheduled || stopped || running) return;
     running = true;
     try {
       const rows = db.query("SELECT scope,path FROM jobs WHERE failures<3 AND retryAt<=? LIMIT 8").all(Date.now());
@@ -185,11 +191,12 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
   async function subtree(p: string, scope: typeof scopeList[number]) {
     const opts = scope.options, args = ["--absolute-path","--color=never","--print0","--show-errors","--threads","1"];
     if (opts.includeHidden) args.push("--hidden"); if (opts.includeIgnored) args.push("--no-ignore");
+    if(scheduled)args.push("--max-results","2049");
     for (const e of scope.exclusions) args.push("--exclude",e);
-    const task = exec(FD,[...args,"--","",p],{timeout:5000,maxBuffer:8*1024*1024,killSignal:"SIGKILL"}); track(task.child);
+    const task = exec(FD,[...args,"--","",p],{timeout:scheduled?700:5000,maxBuffer:8*1024*1024,killSignal:"SIGKILL"}); track(task.child);
     const complete=await task;if(complete.stderr)throw Error('Subtree scanner reported an incomplete listing: '+complete.stderr.slice(-180));
     const paths = complete.stdout.split("\0").filter(Boolean).map(x => x.replace(/\/$/,""));
-    if (paths.length > 20000) throw new Error("Changed subtree exceeds 20000 paths; explicit reconciliation required");
+    if (paths.length > (scheduled?2048:20000)) throw new Error("Changed subtree exceeds 20000 paths; explicit reconciliation required");
     return paths;
   }
   async function rescan(p:string,scope:typeof scopeList[number],changes:Map<string,{present:number;tree:number}>) {
@@ -329,14 +336,14 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
               if(!c.present&&!c.tree&&old?.present===0){changes.delete(p);continue;}
               // Keep the subtree watermark when a later exact event replaces this row.
               if(hot?.tree&&!c.tree)db.query('INSERT INTO tree_barriers VALUES (?,?,?) ON CONFLICT(scope,path) DO UPDATE SET revision=max(revision,excluded.revision)').run(scope.name,p,hot.revision);
-              count??=db.query('SELECT count(*) AS n FROM changes WHERE scope=?').get(scope.name).n as number;
-              // A large packet can arrive at the cap between maintenance ticks.
-              // Write new paths straight into the durable layer in this transaction.
-              const table=count>=LIVE_PATH_LIMIT&&!hot?'merged_changes':'changes';
+              if(!scheduled)count??=db.query('SELECT count(*) AS n FROM changes WHERE scope=?').get(scope.name).n as number;
+              // Scheduled windows write new records directly to the durable
+              // layer, without counting or compacting the old hot journal.
+              const table=(scheduled||count!>=LIVE_PATH_LIMIT)&&!hot?'merged_changes':'changes';
               db.query(`INSERT INTO ${table} VALUES (?,?,?,?,?) ON CONFLICT(scope,path) DO UPDATE SET present=excluded.present,tree=excluded.tree,revision=excluded.revision`).run(scope.name,p,c.present,c.tree,revision);
               if(table==='merged_changes'&&(c.tree||old?.tree))db.query('INSERT INTO tree_barriers VALUES (?,?,?) ON CONFLICT(scope,path) DO UPDATE SET revision=max(revision,excluded.revision)').run(scope.name,p,c.tree?revision:old.revision);
-              if(table==='changes'&&!hot)count++;
-              if (!under(p,path.join(HOME,'Library','CloudStorage')) && fs.existsSync(mediaPath(scope.name))) {
+              if(table==='changes'&&!hot&&count!==undefined)count++;
+              if (!scheduled && !under(p,path.join(HOME,'Library','CloudStorage')) && fs.existsSync(mediaPath(scope.name))) {
                 if (c.tree && !c.present) {
                   const media = new Database(mediaPath(scope.name),{readonly:true});
                   const prefix=p.replace(/\/$/,'')+'/';
@@ -350,7 +357,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
               if(count>=threshold)markMerge(scope.name,revision);
             }
             if (!changes.size) { if (item.gap) problem(scope.name,item.gap); continue; }
-            db.query("UPDATE scopes SET revision=?,lastChange=? WHERE name=?").run(revision,new Date().toISOString(),scope.name);
+            db.query("UPDATE scopes SET revision=?,lastChange=?,pid=? WHERE name=?").run(revision,new Date().toISOString(),process.pid,scope.name);
             if (item.gap) problem(scope.name,item.gap);
           }
           if ((staged.some(s => s.changes.size || s.retries.size || s.gap) || historyDone || checkpointDue) && message.cursor && message.uuid) {
@@ -388,8 +395,10 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
       if (stopped) { if(!recovering){db.close();release();} }
       else {
         // Give pending metadata work a turn before a continuous stream starts the next flush.
-        clearTimeout(jobsTimer);
-        jobsTimer = setTimeout(() => void jobs(),delay);
+        if(!scheduled){
+          clearTimeout(jobsTimer);
+          jobsTimer = setTimeout(() => void jobs(),delay);
+        }
         scheduleFlush();
         releaseIdleMemory();
       }
@@ -398,10 +407,21 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
   function configure() {
     overlayCounts.clear();mergeScopes.clear();
     child?.kill("SIGKILL"); lines?.close();
-    scopeList = indexStatus().filter(s => s.exists && (!names || names.includes(s.name)));
+    scheduled?.stage('saved roots');
+    scopeList = indexStatus().filter(s => s.exists && (!names || names.includes(s.name))).filter(s=>{
+      if(!scheduled)return true;
+      const stat=fs.statSync(path.join(INDEX_DIR,`index-${s.name}.txt`));
+      const previous=db.query('SELECT stamp FROM scopes WHERE name=?').get(s.name)?.stamp;
+      // Never purge a potentially multi-gigabyte journal during a scheduled start.
+      if(previous&&previous!==`${stat.mtimeMs}:${stat.size}`){
+        console.error(`fe: ${s.name}: scheduled journal skipped after snapshot replacement`);return false;
+      }
+      return true;
+    });
     const roots = [...new Set(scopeList.flatMap(s => s.paths))];
+    if(scheduled&&roots.includes("/")){roots.splice(roots.indexOf("/"),1);roots.unshift("/");}
     if (roots.length > 64) throw new Error("At most 64 independent live roots supported");
-    for(const s of scopeList)recoverPublishedCompaction(path.join(INDEX_DIR,`index-${s.name}.txt`));
+    if(!scheduled)for(const s of scopeList)recoverPublishedCompaction(path.join(INDEX_DIR,`index-${s.name}.txt`));
     // Take the journal write lock before reading filesystem stamps. A publisher
     // holds the same lock while swapping files, so reconfiguration cannot erase
     // post-watermark events using an earlier observation of the path snapshot.
@@ -409,22 +429,27 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
     try { for (const s of scopeList) {
       const stat=fs.statSync(path.join(INDEX_DIR,`index-${s.name}.txt`));
       const stamp = `${stat.mtimeMs}:${stat.size}`, old = db.query("SELECT stamp FROM scopes WHERE name=?").get(s.name);
+      if(scheduled&&old?.stamp&&old.stamp!==stamp)throw Error('Snapshot changed during scheduled startup');
       if (old?.stamp !== stamp) {
         for(const table of ['changes','merged_changes','tree_barriers','merge_queue','directory_retries','directory_retry_seeds','directory_retry_providers'])db.query('DELETE FROM '+table+' WHERE scope=?').run(s.name); db.query("DELETE FROM jobs WHERE scope=?").run(s.name);
         for (const root of s.paths) db.query("DELETE FROM streams WHERE root=?").run(root);
       }
-      db.query("INSERT INTO scopes(name,stamp,pid) VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET stamp=excluded.stamp,pid=excluded.pid,problem=CASE WHEN stamp<>excluded.stamp THEN NULL ELSE problem END").run(s.name,stamp,process.pid);
+      if(scheduled)db.query("INSERT OR IGNORE INTO scopes(name,stamp,pid) VALUES (?,?,?)").run(s.name,stamp,process.pid);
+      else db.query("INSERT INTO scopes(name,stamp,pid) VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET stamp=excluded.stamp,pid=excluded.pid,problem=CASE WHEN stamp<>excluded.stamp THEN NULL ELSE problem END").run(s.name,stamp,process.pid);
       if(!s.configurationChanged&&!db.query("SELECT 1 FROM directory_retry_seeds WHERE scope=? AND stamp=? AND source='scan'").get(s.name,stamp)){
         const meta=JSON.parse(fs.readFileSync(path.join(INDEX_DIR,'index-'+s.name+'.json'),'utf8'));
         seedScanDirectories(db,s,stamp,'scan',Array.isArray(meta.retryDirectories)?meta.retryDirectories:[]);
       }
-      const count=db.query('SELECT count(*) AS n FROM changes WHERE scope=?').get(s.name).n;
-      overlayCounts.set(s.name,count);
-      if(db.query('SELECT 1 FROM merge_queue WHERE scope=?').get(s.name))mergeScopes.add(s.name);
-      else if(count>=threshold)markMerge(s.name,db.query('SELECT revision FROM scopes WHERE name=?').get(s.name).revision);
+      if(!scheduled){
+        const count=db.query('SELECT count(*) AS n FROM changes WHERE scope=?').get(s.name).n;
+        overlayCounts.set(s.name,count);
+        if(db.query('SELECT 1 FROM merge_queue WHERE scope=?').get(s.name))mergeScopes.add(s.name);
+        else if(count>=threshold)markMerge(s.name,db.query('SELECT revision FROM scopes WHERE name=?').get(s.name).revision);
+      }
       if (s.options.includeIgnored) db.query("UPDATE scopes SET problem=NULL WHERE name=? AND problem='Ignore rules changed; explicit reconciliation required'").run(s.name);
     } db.exec('COMMIT'); }catch(error){if(db.inTransaction)db.exec('ROLLBACK');throw error;}
     scheduleMerge();
+    if(scheduled&&!roots.length)throw Error('No current scope to watch in the scheduled window');
     if (!roots.length) return;
     const config = roots.map(root => {
       const old = db.query("SELECT uuid,cursor FROM streams WHERE root=?").get(root);
@@ -436,6 +461,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
       const common=exclusions[0].filter(e=>!e.includes('/')&&exclusions.every(rules=>rules.includes(e)));
       return { path:root,since,...old,targets,excludes:common };
     });
+    scheduled?.stage('native event stream');
     child = track(spawn(binary,[],{stdio:["pipe","pipe","pipe"]}));
     child.stdin.end(JSON.stringify({roots:config}));
     lines = createInterface({input:child.stdout}); let log = "";
@@ -449,6 +475,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
         const m = JSON.parse(line); if (!roots.includes(m.root)) throw new Error("Unexpected event root");
         if (m.ready) {
           console.error(`fe: watching ${m.root} using persistent FSEvents`);
+          if(!roots.includes('/')||m.root==='/')scheduled?.ready(m.root);
           // A restart of the service is not lost data: drop only the marker the
           // previous helper left behind, keep gap/overlay problems.
           for (const s of scopeList) if (s.paths.includes(m.root)) db.query("UPDATE scopes SET problem=NULL WHERE name=? AND problem LIKE 'Event stream stopped (%'").run(s.name);
@@ -466,12 +493,13 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
         scheduleFlush();
       } catch (e) { for (const s of scopeList) problem(s.name,e.message); }
     });
-    jobsTimer = setTimeout(() => void jobs(),delay);
+    if(!scheduled)jobsTimer = setTimeout(() => void jobs(),delay);
   }
   let configTimer: ReturnType<typeof setTimeout>;
   const reconfigure = () => { clearTimeout(configTimer); configTimer=setTimeout(() => { if (running) { reconfigure(); return; } try { configure(); } catch(e) { for(const s of scopeList) problem(s.name,e.message); } },500); };
   try {
     configure();
+    if(scheduled)return stop;
     if (fs.existsSync(CONFIG_DIR)) catalogWatch = fs.watch(CONFIG_DIR,(_e,file) => { if (file === "indexes.json") reconfigure(); });
     indexWatch = fs.watch(INDEX_DIR,(_e,file) => { if (/^index-.+\.json$/.test(String(file))) reconfigure(); });
   } catch(e) { stop(); throw e; }

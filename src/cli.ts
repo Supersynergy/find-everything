@@ -303,6 +303,19 @@ async function main(): Promise<void> {
   switch (cmd) {
     case '_directory-list':return directoryListingChild(rest[0]);
     case '_search-worker':return serveSearchWorker();
+    case '_standby-window':{
+      if(process.env.FE_LIVE_STANDBY!=='1'||Number(process.env.FE_LIVE_OWNER_PID)!==process.ppid)
+        throw Error('Scheduled journal requires its owning runner');
+      const owner=process.ppid;
+      const timer=setInterval(()=>{if(process.ppid!==owner){stopLive?.();process.exit(0);}},1000);
+      process.once('exit',()=>clearInterval(timer));
+      let announced=false;
+      stopLive=await startLive(undefined,300,()=>false,{
+        ready:root=>{if(!announced){announced=true;process.stdout.write(JSON.stringify({ready:true,root,pid:process.pid})+'\n');}},
+        stage:label=>console.error(`fe standby: ${label}`),
+      });
+      return;
+    }
     case '_live-worker':return serveLiveWorker(JSON.parse(rest[0]??'null'));
     case 'learn': {
       const action=rest[0]||'status';

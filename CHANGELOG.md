@@ -1,3 +1,8 @@
+## 0.3.53
+
+- Scheduled journal windows start the native event stream without a search service. They avoid startup journal counts and background media work.
+- The newest-first overview merges verified Spotlight and recent local metadata in memory, including new files. Page boundaries include new paths without repeating previously indexed entries.
+
 ## 0.3.52
 
 - The results scrollbar spans the full list while retaining a bounded table and page cache.

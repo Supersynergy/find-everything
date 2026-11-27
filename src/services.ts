@@ -11,7 +11,7 @@ import { liveRevisionFor, liveStatus } from "./delta";
 import { startLiveProcess } from "./live-process";
 import {defaultIndex} from './catalog';
 import {favoritesFile} from './file-filters';
-import { searchPrepared, searchStreaming, syncSearch, overlayPending, pendingFilenamePage, refreshRecentProperties, canReadPendingLiteral, exactPendingLiteral, searchIndexPath,prepareSearch,indexProperties,preparedRevision } from './path-search';
+import { searchPrepared, searchStreaming, syncSearch, overlayPending, pendingFilenamePage, canReadPendingLiteral, exactPendingLiteral, searchIndexPath,prepareSearch,indexProperties,preparedRevision } from './path-search';
 import {SearchProcess,SearchWork,searchedCacheKey} from './search-process';
 import {SearchCache,preparedFileStamp} from './search-cache';
 import {learnedSelections,learningFile} from './search-learning';
@@ -20,11 +20,12 @@ import {filenameNeedle,verifiedFilenamePage,FILENAME_COHORT_LIMIT} from './fresh
 import {createInterface} from 'node:readline';
 import {contentCandidates,searchContents,contentPath} from './content-search';
 import {bodyTermGroups} from './query-match';
+import {newestCandidates} from './recent-files';
 import {searchMeaning,meaningPath} from './instantfind';
 import {instantEncoder} from './instantfind-worker';
 
 const FINAL_SYNC_BUDGET_MS=Number(process.env.FE_FINAL_SYNC_BUDGET_MS)>0?Number(process.env.FE_FINAL_SYNC_BUDGET_MS):3000;
-export const VERSION = "0.3.52";
+export const VERSION = "0.3.53";
 function broadNewest(pq:ReturnType<typeof parseQuery>){
   return pq.sort==='new'&&!pq.fuzzy.length&&!pq.constraints.length&&!pq.sizeFilter&&!pq.dmFilter&&pq.favorites===undefined&&!pq.omit?.length&&
     pq.content===undefined&&pq.meaning===undefined&&!pq.semantic&&!pq.mediaFilters.length;
@@ -85,12 +86,19 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
     const bodyQuery=parsed.match==='contents'&&!!bodyTermGroups(parsed).length;
     const bodies=bodyQuery&&!preview?await contentCandidates(index,parsed,opts):undefined;
     if(bodies?.paths.length)parsed.contentCandidates=bodies.paths;
+    const newest=verifyFilename&&!preview&&broadNewest(parsed);
+    let recent:Awaited<ReturnType<typeof newestCandidates>>;
+    if(newest){
+      try{recent=await newestCandidates(index,opts,offset===0);}
+      catch(e){learningWarnings.push(`Recent metadata check unavailable: ${String(e.message).slice(0,160)}`);}
+      recent??={rows:[],removed:[],spotlight:0,fallback:0};
+    }
     let prepared:ReturnType<typeof searchPrepared>,pendingPage:ReturnType<typeof syncSearch>,acceleratorProblem:string|undefined;
     // A live writer can hold the accelerator for a moment. Retrying a lock beats
     // every fallback: the complete snapshot means reading the whole index file.
     for (let attempt=0;;attempt++) {
       try {const selective=!filename&&!preview&&canReadPendingLiteral(parsed,offset);
-        const interactive=(preview&&offset===0)||selective,pending=synchronize?syncSearch(index,interactive,interactive?0:FINAL_SYNC_BUDGET_MS):undefined;
+        const interactive=(preview&&offset===0)||selective,pending=synchronize&&!(verifyFilename&&broadNewest(parsed))?syncSearch(index,interactive,interactive?0:FINAL_SYNC_BUDGET_MS):undefined;
         pendingPage=pending;
         let page=pending&&(preview?pendingFilenamePage(index,parsed,limit,offset,pending):selective?exactPendingLiteral(index,parsed,limit,pending):undefined);
         if(preview&&pending&&page&&page.paths.length<limit&&canReadPendingLiteral(parsed,offset)){
@@ -101,10 +109,7 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
         // prepared lookup plus the verified recent journal while the background drain continues.
         const behind=pending;
         if(page)return {query,normalizedQuery,index,...page,snapshotId:page.snapshotId+':relevance-v1:'+learningStamp(),warnings:[...page.warnings,...learningWarnings],stale:page.engine==='sqlite-journal'?Date.now()-fs.statSync(indexPathFor(index)).mtimeMs>Number(opts.indexMaxAgeMinutes)*60000:true,elapsedMs:Math.round(performance.now()-started)};
-        if(verifyFilename&&!preview&&offset===0&&broadNewest(parsed)){
-          try{refreshRecentProperties(index);}catch(e){learningWarnings.push(`Recent timestamp check unavailable: ${String(e.message).slice(0,160)}`);}
-        }
-        prepared=searchPrepared(index,parsed,limit,offset,preview);
+        prepared=searchPrepared(index,parsed,limit,offset,preview,recent);
         if(behind&&prepared&&!preview)prepared=overlayPending(index,parsed,limit,offset,prepared,behind);
         acceleratorProblem=undefined;break;}
       catch(e){
@@ -205,7 +210,7 @@ export function createApi(token: string, localSocket = false, warmSearch = true)
     // A finalized filename query can observe changes without an index revision.
     const parsed=parseQuery(normalizedQuery);
     // Spotlight and per-file verification can change independently of our DB revisions.
-    const onDemand=!work.phase&&(!!filenameNeedle(parsed)||work.offset===0&&broadNewest(parsed)||parsed.match==='contents'&&!!bodyTermGroups(parsed).length);
+    const onDemand=!work.phase&&(!!filenameNeedle(parsed)||broadNewest(parsed)||parsed.match==='contents'&&!!bodyTermGroups(parsed).length);
     const key=cacheContext(work).key,hit=onDemand?undefined:cache.get(key);
     if(hit)return {...presentSearch({...hit,query,normalizedQuery},index),elapsedMs:Math.round(performance.now()-started),cacheHit:true};
     const data = await reader.search(work,signal);

@@ -1,4 +1,8 @@
-# Find Everything 0.3.52 · Apple Silicon build
+# Find Everything 0.3.53 · Apple Silicon build
+
+The existing scheduled journal window starts directly, keeps its saved cursor and skips search, media extraction and maintenance. The login schedule and maximum window are unchanged.
+
+For the unfiltered newest-first overview, the app supplements the saved index with bounded recent metadata from Spotlight and the journal. Shallow checks of common working folders help when Spotlight is unavailable. The app verifies candidates before display and adds them in memory. A journal gap remains a warning; this is not a full scan or a complete inventory of recent changes.
 
 The scrollbar reaches every result in the saved index. There are no manual 10,000-row steps. The app loads only the rows around the viewport; Home and End still jump to the boundaries.
 

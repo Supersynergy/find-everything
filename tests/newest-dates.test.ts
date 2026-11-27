@@ -23,16 +23,47 @@ test('newest view corrects still-indexed dates before sorting and paging, withou
     // The file is already indexed. No new event, query, folder walk or path
     // addition will tell the index its timestamp has changed.
     writeFileSync(b,'edited since the last standby window');
+    const c=path.join(root,'new-in-standby.mp4');
+    writeFileSync(c,'new since the last standby window');
+    utimesSync(c,stamp-2,stamp-2);
+    const accelerator=path.join(cache,'search-demo.sqlite'),before=readFileSync(accelerator);
+
     service=spawn(cli,[...prefix,'serve','--socket',socket,'--parent'],{env,stdio:'ignore'});
     const end=performance.now()+7000;
     while(!existsSync(socket+'.json')&&service.exitCode===null&&performance.now()<end)await Bun.sleep(25);
     assert(existsSync(socket+'.json'));
+    const probe=process.env.FE_TEST_IO_PROBE;
+    let peer:number|undefined,ioBefore:any;
+    const usage=(pid:number)=>JSON.parse(execFileSync(probe!,[String(pid)],{encoding:'utf8',timeout:3000}));
+    if(probe){
+      const health=await socketRequest(socket,'/health');
+      peer=health.search.pid;
+      assert(peer);
+      ioBefore=usage(peer!);
+    }
+
     assert.deepEqual((await page(0,true)).paths,[a],'typing preview avoids extra I/O');
     const first=await page(),second=await page(1);
     assert.deepEqual(first.paths,[b]);assert.equal(first.properties[0].mtime,statSync(b).mtimeMs);
     assert.equal(first.properties[0].size,statSync(b).size);
-    assert.deepEqual(second.paths,[a]);assert.equal(first.snapshotId,second.snapshotId);
-    assert.equal(first.coverage.matched,2);
+    const third=await page(2);
+    assert.deepEqual(second.paths,[c]);assert.deepEqual(third.paths,[a]);
+    assert.equal(first.snapshotId,second.snapshotId);assert.equal(second.snapshotId,third.snapshotId);
+    assert.equal(first.coverage.matched,3);
+    assert.deepEqual(readFileSync(accelerator),before,'recent results never rewrite the prepared lookup');
+    assert.equal(existsSync(path.join(cache,'counts-demo.sqlite')),false,'recent results do not persist a count cache');
+    if(peer&&ioBefore){
+      const io=usage(peer);
+      console.log(JSON.stringify({kind:'newest-search-worker',readBytes:io.readBytes-ioBefore.readBytes,writeBytes:io.writeBytes-ioBefore.writeBytes}));
+    }
+    // Spotlight is disabled on the deployment Mac. Exercise a positive
+    // metadata response with the real verifier and exclude an out-of-scope hit.
+    const fake=path.join(temp,'outside.mp4');writeFileSync(fake,'outside');
+    const script=`import {effectiveOptions} from './src/engine';import {collectRecent} from './src/recent-files';
+      const r=await collectRecent('demo',effectiveOptions('demo'),async()=>${JSON.stringify([c,fake])});
+      console.log(JSON.stringify({hits:r.spotlight,inside:r.rows.some(x=>x.path===${JSON.stringify(c)}),outside:r.rows.some(x=>x.path===${JSON.stringify(fake)})}));`;
+    assert.deepEqual(JSON.parse(execFileSync(process.execPath,['-e',script],{env,encoding:'utf8',timeout:8000})),{hits:1,inside:true,outside:false});
+
     assert.deepEqual(readFileSync(snapshot),old);assert.equal(statSync(snapshot).mtimeMs,time);
   }finally{
     if(service?.exitCode===null&&service.signalCode===null){service.kill();await new Promise<void>(r=>service!.once('close',()=>r()));}

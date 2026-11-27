@@ -1,61 +1,57 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 
-// launchd owns the interval; neither this process nor the journal worker is
-// kept alive between runs. The desktop search uses a separate socket.
+// launchd owns the interval. Start the journal directly, without a search
+// server/search reader or a second Bun intermediary. Nothing stays resident.
 async function runWindow(cli: string, seconds: number): Promise<void> {
-  const directory = mkdtempSync(join(tmpdir(), "fe-window-"));
-  const socket = join(directory, "s");
-  try {
-    const child = spawn(cli, ["serve", "--live", "--parent", "--socket", socket], {
-      stdio: ["ignore", "ignore", "pipe"],
-      env: {...process.env, FE_LIVE_STANDBY: "1"},
-    });
-    let log = "";
-    let stopping = false, cancelled = false, ready = false, forced = false;
-    let escalation: ReturnType<typeof setTimeout> | undefined;
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { log = (log + chunk).slice(-2048); });
-    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", (code, signal) => resolve({ code, signal }));
-    });
-    // Reserve shutdown time inside the existing ceiling. A loaded Mac
-    // gets up to eight seconds for SIGTERM without extending the window.
-    const shutdownLead = seconds >= 20 ? 5000 : 0;
-    const stop = (graceMs: number) => {
-      if (stopping || child.exitCode !== null || child.signalCode !== null) return;
-      stopping = true;
-      ready = existsSync(socket + ".json");
-      child.kill("SIGTERM");
-      escalation = setTimeout(() => {
-        forced = child.kill("SIGKILL");
-      }, graceMs);
-    };
-    const cancel = () => { cancelled = true; stop(3000); };
-    process.on("SIGTERM", cancel);
-    process.on("SIGINT", cancel);
-    const deadline = setTimeout(() => stop(3000 + shutdownLead), seconds * 1000 - shutdownLead);
-    try {
-      const { code, signal } = await exited;
-      if (forced || !stopping || (!ready && !cancelled) || (code !== 143 && signal !== "SIGTERM")) {
-        throw new Error(`fe journal window failed (exit ${code ?? signal}): ${log.trim()}`);
+  const started=performance.now();
+  const child=spawn(cli,["_standby-window"],{
+    detached:true,stdio:["ignore","pipe","pipe"],
+    env:{...process.env,FE_LIVE_STANDBY:"1",FE_LIVE_OWNER_PID:String(process.pid)},
+  });
+  let log="",buffer="",stopping=false,cancelled=false,ready=false,forced=false;
+  let escalation:ReturnType<typeof setTimeout>|undefined;
+  const report=process.env.FE_STANDBY_REPORT==='1';
+  child.stderr.setEncoding("utf8").on("data",s=>{log=(log+s).slice(-2048);});
+  child.stdout.setEncoding("utf8").on("data",s=>{
+    if(ready)return;
+    buffer+=s;
+    if(buffer.length>2048)return;
+    if(!buffer.includes("\n"))return;
+    try{
+      const event=JSON.parse(buffer.slice(0,buffer.indexOf("\n")));
+      if(event.ready===true&&event.pid===child.pid){
+        ready=true;
+        if(report)console.log(JSON.stringify({ready:true,workerPid:child.pid,startupMs:Math.round(performance.now()-started)}));
       }
-    } finally {
-      process.off("SIGTERM", cancel);
-      process.off("SIGINT", cancel);
-      clearTimeout(deadline);
-      clearTimeout(escalation);
-    }
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
+    }catch{/* Missing readiness is failure, not a successful empty run. */}
+  });
+  const exited=new Promise<{code:number|null;signal:NodeJS.Signals|null}>((resolve,reject)=>{
+    child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));
+  });
+  const shutdownLead=seconds>=20?5000:0;
+  const stop=(graceMs:number)=>{
+    if(stopping||child.exitCode!==null||child.signalCode!==null)return;
+    stopping=true;child.kill('SIGTERM');
+    escalation=setTimeout(()=>{
+      if(child.exitCode!==null||child.signalCode!==null)return;
+      forced=true;
+      try{if(child.pid)process.kill(-child.pid,'SIGKILL');}catch(e){if((e as NodeJS.ErrnoException).code!=='ESRCH')child.kill('SIGKILL');}
+    },graceMs);
+  };
+  const cancel=()=>{cancelled=true;stop(3000);};
+  process.on('SIGTERM',cancel);process.on('SIGINT',cancel);
+  const deadline=setTimeout(()=>stop(3000+shutdownLead),seconds*1000-shutdownLead);
+  try{
+    const {code,signal}=await exited;
+    if(forced||!stopping||(!ready&&!cancelled)||(code!==143&&signal!=='SIGTERM'))
+      throw Error(`fe journal window failed (exit ${code??signal}, ready=${ready}): ${log.trim()}`);
+  }finally{
+    process.off('SIGTERM',cancel);process.off('SIGINT',cancel);clearTimeout(deadline);clearTimeout(escalation);
   }
 }
 
-const [cli = "", duration = ""] = process.argv.slice(2);
-const seconds = Number(duration);
-if (!isAbsolute(cli) || !Number.isInteger(seconds) || seconds < 1 || seconds > 120) {
-  throw new Error("Usage: bun live-standby.ts /absolute/path/to/fe <1–120 seconds>");
-}
-await runWindow(cli, seconds);
+const [cli="",duration=""]=process.argv.slice(2),seconds=Number(duration);
+if(!isAbsolute(cli)||!Number.isInteger(seconds)||seconds<1||seconds>120)
+  throw Error("Usage: bun live-standby.ts /absolute/path/to/fe <1–120 seconds>");
+await runWindow(cli,seconds);

@@ -150,7 +150,7 @@ final class Model: ObservableObject {
     guard ["new","old"].contains(SearchQueryOptions.value("sort",in:query) ?? "") else {return false}
     let note=searchNote.lowercased()
     return note.contains("explicit reconciliation required") || note.contains("live changes are pending") ||
-      note.contains("path snapshot is old") || note.contains("reconcile explicitly")
+      note.contains("path snapshot is old") || note.contains("reconcile explicitly") || note.contains("bounded recent metadata checks")
   }
   func refreshResults() {
     guard !indexing else {return}

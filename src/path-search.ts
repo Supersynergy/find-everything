@@ -1,4 +1,6 @@
 import { Database } from 'bun:sqlite';
+import {createHash} from 'node:crypto';
+import type {RecentCandidates} from './recent-files';
 import * as fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -309,48 +311,33 @@ export function syncSearch(index:string,interactive=false,budgetMs=0):PendingSea
   } finally {try{db?.close();}finally{live.close();release?.();}}
 }
 
-/** The journal can record a gap, so the head of the saved date order can
- * contain old timestamps for still-active files. Verify a small cohort on
- * demand before ordering the first page. Neither membership nor coverage is
- * inferred from these checks, and nothing is scheduled in the background. */
-const recentPropertyChecks=new Map<string,number>();
-export function refreshRecentProperties(index:string) {
-  const reader=openReady(index);if(!reader)return;
-  const now=performance.now();
-  if(now-(recentPropertyChecks.get(index)??-Infinity)<15_000)return;
-  if(recentPropertyChecks.size>=16)recentPropertyChecks.delete(recentPropertyChecks.keys().next().value!);
-  recentPropertyChecks.set(index,now);
-  const file=searchIndexPath(index),identity=fs.statSync(file),source=getMeta(reader,'source');
-  const recent=reader.query(`SELECT f.id,f.parent,f.name,d.path||f.name AS path,f.size,f.mtime FROM files f INDEXED BY file_modified
-    CROSS JOIN directories d ON d.id=f.parent WHERE f.mtime IS NOT NULL ORDER BY f.mtime DESC,f.id DESC LIMIT 64`).all() as {id:number;parent:number;name:string;path:string;size:number|null;mtime:number}[];
-  const updates:{row:typeof recent[number];size:number;mtime:number}[]=[];
-  for(const row of recent){
-    if(performance.now()-now>100)break;
-    if(row.path.startsWith('/Volumes/')||row.path.startsWith('/net/')||
-      row.path.startsWith(path.join(process.env.HOME??'','Library/CloudStorage')+'/'))continue;
-    try{
-      const stat=fs.lstatSync(row.path);
-      if(stat.isFile()&&(stat.size!==row.size||stat.mtimeMs!==row.mtime))updates.push({row,size:stat.size,mtime:stat.mtimeMs});
-    }catch{/* Missing or inaccessible paths remain the responsibility of the journal. */}
-  }
-  if(!updates.length)return;
-  let release:(()=>void)|undefined,db:Database|undefined;
+// A small, indexed head probe; recent verification never modifies this cache.
+export function recentPreparedPaths(index:string):string[]{
+  const db=openReady(index);if(!db)return [];
+  return db.query(`SELECT d.path||f.name AS path FROM files f INDEXED BY file_modified
+    CROSS JOIN directories d ON d.id=f.parent WHERE f.mtime IS NOT NULL
+    ORDER BY f.mtime DESC,f.id DESC LIMIT 64`).all().map((x:any)=>x.path);
+}
+
+export function recentJournalPaths(index:string):{present:string[];removed:string[]} {
+  const prepared=preparedRevision(index);
+  if(!prepared||!fs.existsSync(livePath()))return {present:[],removed:[]};
+  const db=new Database(livePath(),{readonly:true});
   try{
-    release=acquireLock(file+'.lock');
-    const current=fs.statSync(file);
-    if(current.dev!==identity.dev||current.ino!==identity.ino||source!==baseStamp(index))return;
-    db=new Database(file);db.exec('PRAGMA busy_timeout=50; PRAGMA cache_size=-1024');
-    if(getMeta(db,'source')!==source)return;
-    const update=db.query('UPDATE files SET size=?,mtime=? WHERE id=? AND parent=? AND name=? AND size IS ? AND mtime IS ?');
-    db.transaction(()=>{
-      let changed=0;
-      for(const {row,size,mtime} of updates){update.run(size,mtime,row.id,row.parent,row.name,row.size,row.mtime);changed+=directChanges(db!);}
-      if(changed)setMeta(db!,'propertiesRevision',Number(getMeta(db!,'propertiesRevision'))+1);
-    })();
-  }catch(e){
-    // An active journal writer wins. Search can still use its saved snapshot.
-    if(!/busy|locked|another process holds/i.test(String(e.message)))throw e;
-  }finally{try{db?.close();}finally{release?.();}}
+    db.exec("PRAGMA busy_timeout=50; PRAGMA cache_size=-512");
+    const state=db.query('SELECT stamp,revision FROM scopes WHERE name=?').get(index);
+    if(!state||state.stamp!==prepared.source||state.revision<=prepared.live)return {present:[],removed:[]};
+    const last=new Map<string,{revision:number;present:number;tree:number}>();
+    for(const table of journalTables(db)){
+      if(table==='tree_barriers')continue;
+      for(const row of db.query(`SELECT path,revision,present,tree FROM ${table} WHERE scope=? AND revision>? ORDER BY revision DESC LIMIT 96`).all(index,prepared.live)){
+        if(!last.has(row.path)||last.get(row.path)!.revision<row.revision)last.set(row.path,row);
+      }
+    }
+    const present:string[]=[],removed:string[]=[];
+    for(const [p,row] of last)if(row.present)present.push(p);else if(!row.tree)removed.push(p);
+    return {present,removed};
+  }finally{db.close();}
 }
 
 export async function indexProperties(index:string,maxFiles=10000,seconds=60) {
@@ -536,7 +523,52 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
   return {sql:parts.filter(p=>p.replace(/[()\s]/g,'')!=='1').join(' AND ')||'1',args,baseSql,baseArgs,baseTotal,baseCounter,omittedSet};
 }
 
-export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:number,preview=false) {
+// Merge a bounded, verified prefix with the existing indexed order. Removed
+// duplicate IDs are excluded on every subsequent page, even those far beyond
+// the head, so a newly verified old record does not show up twice.
+function recentPage(db:Database,total:number,limit:number,offset:number,extra:RecentCandidates){
+  const query=(count:number,skip:number,reverse=false,exclude:number[]=[])=>{
+    if(count<=0)return [];
+    const direction=reverse?'ASC':'DESC';
+    const where=exclude.length?' WHERE f.id NOT IN ('+exclude.map(()=>'?').join(',')+')':'';
+    const rows=db.query(`SELECT f.id,${FULL} AS path,f.size,f.mtime,f.dir
+      FROM (SELECT f.id FROM files f INDEXED BY file_modified${where}
+        ORDER BY f.mtime ${direction},f.id ${direction} LIMIT ? OFFSET ?) page
+      JOIN files f ON f.id=page.id JOIN directories d ON d.id=f.parent
+      ORDER BY f.mtime ${direction},f.id ${direction}`).all(...exclude,count,skip) as any[];
+    return reverse?rows.reverse():rows;
+  };
+  const head=extra.rows.length||extra.removed.length?query(384,0):[];
+  const boundary=head.length===384?(head.at(-1).mtime??-Infinity):-Infinity;
+  const old=db.query('SELECT id,mtime,size FROM files WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?');
+  const added=extra.rows.filter(r=>r.mtime>=boundary).flatMap(r=>{
+    const p=splitPath(r.path),hit=old.get(p.parent,p.name);
+    return hit?.mtime===r.mtime&&hit.size===r.size?[]:[{...r,id:hit?.id??null}];
+  });
+  const removed=extra.removed.flatMap(p=>{
+    const s=splitPath(p),hit=old.get(s.parent,s.name);
+    return hit?[hit.id]:[];
+  });
+  const skipped=new Set([...removed,...added.flatMap(r=>r.id===null?[]:[r.id])]),exclude=[...skipped];
+  // Every overlay hit is at or above the indexed prefix boundary, including
+  // ties with older saved rows. Preserve the base order within ties.
+  const prefix=[...added,...head.filter(r=>!skipped.has(r.id))].sort((a,b)=>(b.mtime??-Infinity)-(a.mtime??-Infinity));
+  const expanded=total+added.length-exclude.length;
+  const rows=prefix.slice(offset,offset+limit);
+  const baseLength=total-exclude.length;
+  const baseOffset=Math.max(head.length-head.filter(r=>skipped.has(r.id)).length,offset-added.length);
+  const count=Math.min(limit-rows.length,Math.max(0,baseLength-baseOffset));
+  const reverse=baseOffset>baseLength/2;
+  rows.push(...query(count,reverse?Math.max(0,baseLength-baseOffset-count):baseOffset,reverse,exclude));
+  const digest=added.length||removed.length?':recent:'+createHash('sha256').update(JSON.stringify([added,removed])).digest('hex').slice(0,16):'';
+  return {paths:rows.map(r=>r.path),properties:rows.map(({id,...row})=>row),offset,
+    nextOffset:offset+rows.length<expanded?offset+rows.length:null,complete:false,
+    coverage:{indexed:total,matched:expanded,metadataUnknown:null},
+    warnings:[`Newest dates include only saved properties and bounded recent metadata checks (${extra.spotlight} Spotlight, ${extra.fallback} local candidates). They may be incomplete.`,
+      'Configured exclusions and macOS permissions apply.'],digest};
+}
+
+export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:number,preview=false,recent?:RecentCandidates) {
   const db=openReady(index);if(!db)return;
   db.exec('BEGIN');
   try {
@@ -555,6 +587,11 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
     for(const [key,value] of context.counts)if(value.properties)context.counts.delete(key);
   }
   context.propertiesRevision=propertiesRevision;context.observedRevision=observedRevision;context.fileStamp=fileStamp;
+  if(recent&&!preview){
+    const {digest,...result}=recentPage(db,context.rows,limit,offset,recent);
+    return {...result,[preparedFileStamp]:JSON.stringify([s.mtimeMs,s.size,context.inode]),
+      snapshotId:`${source}:${liveRevision}:${propertiesRevision}:0${digest}`,snapshot:true,engine:'sqlite-trigram'};
+  }
   preview=preview&&offset===0&&pq.favorites===undefined;
   const plan=sqlPredicate(pq,db,index,preview);
   const from=' FROM files f JOIN directories d ON d.id=f.parent WHERE '+plan.sql;
