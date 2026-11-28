@@ -30,6 +30,36 @@ test('exhaustive indexing includes generated, Library, local and ignored paths a
   }finally{f.close();}
 });
 
+test('.gg workspaces index shallow user files while deep generated noise stays bounded',()=>{
+  const f=fixture();
+  try {
+    const files=[
+      '.gg/handoff-durchsatz-analyse-20261128.md',
+      '.gg/notes/plan.md',
+      '.gg/notes/reports/summary.md',
+      '.gg/notes/reports/archive/deep-noise.md',
+      '.gg/run/node_modules/pkg/generated-noise.js',
+    ];
+    for(const name of files){const file=path.join(f.root,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'fixture');}
+    f.run('index',f.root,'--name','demo');
+    const saved=fs.readFileSync(path.join(f.cache,'index-demo.txt'),'utf8');
+    for(const included of files.slice(0,3))assert(saved.includes(path.join(f.root,included)+'\n'),included);
+    for(const excluded of files.slice(3))assert(!saved.includes(path.join(f.root,excluded)+'\n'),excluded);
+    const appQuery='gg/handoff-durchsatz-analyse-20261128.md view:smart omit:none match:names';
+    const wanted=path.join(f.root,'.gg/handoff-durchsatz-analyse-20261128.md');
+    for(const prepared of [false,true]){
+      if(prepared)f.run('prepare','--index','demo');
+      assert.deepEqual(f.run('search',appQuery,'--index','demo').paths,[wanted],prepared?'prepared':'streaming');
+      assert.deepEqual(f.run('search','gg/notes/reports/summary.md view:smart omit:none match:names','--index','demo').paths,[path.join(f.root,'.gg/notes/reports/summary.md')]);
+      assert.deepEqual(f.run('search','gg/notes/reports/archive/deep-noise.md view:smart omit:none match:names','--index','demo').paths,[]);
+    }
+    f.run('index','--index','demo','--exhaustive');
+    const exhaustive=fs.readFileSync(path.join(f.cache,'index-demo.txt'),'utf8');
+    assert(exhaustive.includes(wanted+'\n'),'exhaustive scans keep shallow .gg user files');
+    assert(!exhaustive.includes(path.join(f.root,'.gg/notes/reports/archive/deep-noise.md')+'\n'),'exhaustive scans keep deep .gg noise bounded');
+  }finally{f.close();}
+});
+
 test('composed and decomposed Unicode names match identically before and after preparation',()=>{
   const f=fixture();
   try {

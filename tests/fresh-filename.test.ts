@@ -46,6 +46,10 @@ test('standby socket finds a new matching video even after an older nonempty que
     const page2=await search(q,1,1);
     assert.deepEqual(page2.paths,[old]);assert.equal(page2.nextOffset,null);
     assert.equal(page1.snapshotId,page2.snapshotId);
+    const workspace=create('.gg/handoff-durchsatz-analyse-20261128.md','workspace handoff');
+    const rescued=await search('handoff-durchsatz-analyse-20261128.md view:smart omit:none match:names');
+    assert.deepEqual(rescued.paths,[workspace]);
+    assert.equal(rescued.engine,'verified-filename');
     for(const sort of ['old','big','name']){
       const result=await search('video.mp4 sort:'+sort);
       assert.deepEqual(result.paths,[old,now],sort);

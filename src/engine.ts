@@ -92,13 +92,21 @@ export const BASE_EXCLUDES = [
   ".vercel",
   ".composer",
   ".nuget",
-  ".gg",
   ".gemini",
   ".cmux-snapshots",
   ".orbstack",
   ".lmstudio",
   "Library",
   "go/pkg",
+];
+// Agent workspaces use `.gg` for user-facing handoffs, notes and evidence at the
+// top, but long-lived workspaces also carry deep generated working copies. Keep
+// those workspaces searchable without turning one directory into an unbounded
+// node_modules-style subtree: direct files and files up to two nested folders
+// below `.gg` are indexed; depth four and deeper stay out even in exhaustive scans.
+export const GG_INCLUDE_DEPTH = 3;
+export const GG_SCAN_EXCLUDES = [
+  `**/.gg/${Array.from({ length: GG_INCLUDE_DEPTH + 1 }, () => "*").join("/")}`,
 ];
 // Extra excludes when scanning from / (macOS + Linux system noise).
 export const ALL_EXCLUDES = [
@@ -144,6 +152,7 @@ export function effectiveOptions(scope: Scope, opts: EngineOpts = {}): EngineOpt
 
 export function scanExcludes(scope: Scope, opts: EngineOpts): string[] {
   return [...(opts.exhaustive ? [] : BASE_EXCLUDES),
+    ...GG_SCAN_EXCLUDES,
     ...(opts.extraExcludes || '').split(',').map(s=>s.trim()).filter(Boolean),
     ...(scope === 'all' ? opts.exhaustive ? ['/dev','/proc','/sys','/System/Volumes/Data'] : ALL_EXCLUDES : [])];
 }
@@ -184,7 +193,7 @@ export const indexPathFor = (scope: Scope) => path.join(INDEX_DIR, `index-${vali
 export const shardDirFor = (scope: Scope) => path.join(INDEX_DIR, `index-${validateName(scope)}.d`);
 const metaPathFor = (scope: Scope) => path.join(INDEX_DIR, `index-${validateName(scope)}.json`);
 const signature = (scope: Scope, opts: EngineOpts) => createHash("sha256").update(JSON.stringify([
-  2, scopePaths(scope, opts), opts.includeHidden, opts.includeIgnored, opts.extraExcludes || "", BASE_EXCLUDES,
+  2, scopePaths(scope, opts), opts.includeHidden, opts.includeIgnored, opts.extraExcludes || "", BASE_EXCLUDES, GG_SCAN_EXCLUDES,
   ...(opts.exhaustive ? ['exhaustive',scanExcludes(scope,opts)] : []),
 ])).digest("hex");
 export const INDEX_TIMEOUT_MS = 120_000;
