@@ -1,5 +1,6 @@
 ## 0.3.54
 
+- Index user handoffs, notes and evidence in `.gg` agent workspaces through three shallow path components, while keeping depth four and deeper generated working copies bounded out of normal, exhaustive, live and on-demand scans.
 - Add a read-only, on-demand Storage Inspector with folder tree and treemap, largest items, name and size filtering, extension breakdown, volume space and duplicate-file grouping.
 - Add portable storage commands with JSON/NUL output, report comparison, focused command help and use over existing SSH, without a new listener.
 

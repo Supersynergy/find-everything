@@ -253,6 +253,8 @@ In the app, use **Settings → Indexes → Rebuild with all accessible files**, 
 
 `--exhaustive` preserves your explicit `--exclude` patterns and never bypasses macOS permissions. An All index includes mounted volumes but skips virtual `/dev`, `/proc`, `/sys` and the duplicate macOS `/System/Volumes/Data` tree. Directory symlinks are not followed. Scan failures and skipped newline-containing paths prevent `complete:true`. Completeness describes matches in the saved snapshot, not proof that every current disk file is accessible. An inclusive scan can need more time and space; the existing limits remain.
 
+Agent workspaces in `.gg` are the exception to hidden workspace exclusion: handoffs, notes and evidence are indexed through three path components below `.gg` (for example `.gg/notes/reports/summary.md`). Depth four and deeper stays out even in an exhaustive scan because long-lived workspaces can contain millions of generated files in deep working copies. Explicitly adding `.gg` to `Extra Excludes` still hides the whole workspace.
+
 Search keys use canonical Unicode normalization while returned paths retain their exact spelling. Existing search databases remain readable; `fe prepare` upgrades their derived lookup from saved paths without another directory scan. [Reproducible Hyperfine benchmark](docs/BENCHMARKS-2026-11-12.md).
 
 ### Large indexes
