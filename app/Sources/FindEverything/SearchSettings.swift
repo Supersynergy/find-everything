@@ -195,6 +195,12 @@ struct SearchOptionsView: View {
       Text("Updates preserve the app identifier and signing certificate. macOS manages access; the installer never resets or grants permissions. Switching from the older build may require one renewed approval.").foregroundStyle(palette.muted)
       Button("Open macOS privacy settings") {NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)}
       Text("Files outside configured roots, excluded folders and locations without permission are outside the current index. Grant access only to the folders you want to search.").font(.caption).foregroundStyle(palette.muted)
+      Divider()
+      HStack {
+        Text("Find Everything · Made by SuperSynergy").font(.caption).fontWeight(.medium).foregroundStyle(palette.muted)
+        Spacer()
+        Link("GitHub", destination: URL(string: "https://github.com/Supersynergy/find-everything")!).font(.caption)
+      }
     }
   }
 }

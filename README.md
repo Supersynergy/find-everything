@@ -6,11 +6,14 @@
 
 # Find Everything
 
-**Find the file. Keep your flow.**
+**Find the file. Keep your flow.** · *Made by [SuperSynergy](https://github.com/Supersynergy)*
 
 Local-first file search for macOS. Find a filename across folders, combine precise filters, preview the result and get back to work. Native SwiftUI/AppKit app · JSON CLI · local API · MCP · optional Raycast extension.
 
-**New in 0.3.54:** The Storage Inspector shows folder trees, a treemap, space by file type, largest files, and duplicate groups. The same on-demand tools run with `fe space` on macOS and Linux, or over an existing SSH connection with `fe remote`. Start with [storage and remote help](docs/STORAGE.md).
+**Latest highlights:**
+- **Smart incremental indexing & reversible de-indexing:** update large indexes in seconds with `fe catch-up auto` or `fe extend <folder>...` without a full rebuild, and remove/exclude unwanted folders with `fe deindex <path>...` (reversible via `fe deindex restore`; original files on disk are never modified or deleted).
+- **Upgraded native macOS bars:** complete native menu bar (`Find Everything`, `File`, `Edit`, `View`, `Index`, `Window`, `Help`), toggleable quick-filter chips (`Newest`, `Today`, `7 Days`, `PDF`, `Docs`, `Images`, `Audio`, `Video`, `Code`, `>10 MB`), grouped toolbar with Smart Catch-Up and Preview Pane toggles, drag-resizable `Name`/`Path` columns, and a structured Scope Popover with per-scope counts, one-click refresh, inline `×` removal for custom folders, and bottom `+ Add Folder or Project…`.
+- **0.3.54:** The Storage Inspector shows folder trees, a treemap, space by file type, largest files, and duplicate groups. The same on-demand tools run with `fe space` on macOS and Linux, or over an existing SSH connection with `fe remote`. Start with [storage and remote help](docs/STORAGE.md).
 
 **0.3.47:** `fe status` counts files with cached properties faster on sparsely populated indexes. Existing indexes require no rebuild.
 
@@ -234,6 +237,14 @@ bun run src/cli.ts search 'content:"quarterly revenue" ext:pdf' --index work --j
 bun run src/cli.ts content status --index work --json
 # Optional: remove cached text, not original documents:
 bun run src/cli.ts content clear --index work --json
+# Smart incremental updates (no full rebuild):
+fe catch-up auto --index all --json
+fe extend "$HOME/Downloads" --index all --json
+# Reversible de-indexing (never touches original files on disk):
+fe deindex "$HOME/noisy-cache" --index all --json
+fe deindex list --index all --json
+fe deindex restore "$HOME/noisy-cache" --index all --json
+fe deindex scope --index work --json
 ```
 
 Once installed, replace `bun run src/cli.ts` with `fe`. Use `fe --help` for the command list. `fe mcp` provides the local MCP interface; the native app normally uses a permission-restricted Unix socket rather than an exposed remote service.
@@ -299,4 +310,4 @@ Manual screen/keyboard/VoiceOver acceptance has not been completed for this rele
 
 Keep changes focused and run `bun run check`; native changes also need `bash scripts/check-keyboard.sh`. Include a regression test and explain any new network access, stored data or background work. Do not commit credentials, index contents, personal screenshots or local acceptance receipts.
 
-[Report a reproducible bug](https://github.com/Supersynergy/find-everything/issues) with the version, macOS version and a privacy-clean example. Source is [MIT](LICENSE); bundled components retain their [own terms](THIRD-PARTY-NOTICES.md).
+[Report a reproducible bug](https://github.com/Supersynergy/find-everything/issues) with the version, macOS version and a privacy-clean example. Made by [SuperSynergy](https://github.com/Supersynergy) · Source is [MIT](LICENSE); bundled components retain their [own terms](THIRD-PARTY-NOTICES.md).

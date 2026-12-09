@@ -2982,7 +2982,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // App menu
     let applicationItem = NSMenuItem(), applicationMenu = NSMenu(title: "Find Everything")
-    applicationMenu.addItem(menuAction("About Find Everything", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
+    applicationMenu.addItem(menuAction("About Find Everything", #selector(showAboutPanel), "", target: self))
     applicationMenu.addItem(.separator())
     applicationMenu.addItem(menuAction("Settings…", #selector(openSettings), ",", target: self))
     applicationMenu.addItem(menuAction("Smart Catch-Up Current Index", #selector(runSmartCatchUp), "r", modifiers: [.command, .option], target: self))
@@ -3160,6 +3160,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     quit.target = self; menu.addItem(quit)
     item.menu = menu
     statusItem = item
+  }
+
+  @objc func showAboutPanel() {
+    let style = NSMutableParagraphStyle()
+    style.alignment = .center
+    style.lineSpacing = 3
+    let credits = NSMutableAttributedString(
+      string: "Made by SuperSynergy\n",
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+        .foregroundColor: NSColor.labelColor,
+        .paragraphStyle: style,
+      ]
+    )
+    credits.append(NSAttributedString(
+      string: "Local-first file search for macOS\n",
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 11),
+        .foregroundColor: NSColor.secondaryLabelColor,
+        .paragraphStyle: style,
+      ]
+    ))
+    credits.append(NSAttributedString(
+      string: "github.com/Supersynergy/find-everything",
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 11),
+        .link: URL(string: "https://github.com/Supersynergy/find-everything")!,
+        .paragraphStyle: style,
+      ]
+    ))
+    NSApp.activate(ignoringOtherApps: true)
+    NSApp.orderFrontStandardAboutPanel(options: [
+      .credits: credits,
+      .init(rawValue: "Copyright"): "© 2026 SuperSynergy · MIT License",
+    ])
   }
 
   @objc func openSettings() { showPanel(); model.showOptions = true }

@@ -44,6 +44,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key><string>0.3.54</string>
   <key>CFBundleShortVersionString</key><string>0.3.54</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHumanReadableCopyright</key><string>Made by SuperSynergy · © 2026 SuperSynergy</string>
   <key>LSUIElement</key><true/>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
 </dict>
