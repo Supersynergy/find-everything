@@ -115,3 +115,105 @@ export function acquireLock(file: string): () => void {
 export function pathIndexName(paths: string[], options: IndexOptions): string {
   return `path-${createHash("sha256").update(JSON.stringify([paths, options])).digest("hex").slice(0, 16)}`;
 }
+
+const MAX_EXCLUSIONS_PER_SCOPE = 512;
+type ExclusionsStore = { version: 1; scopes: Record<string, string[]> };
+
+export function exclusionsFile(): string {
+  return path.join(CONFIG_DIR, "exclusions.json");
+}
+
+function readExclusionsStore(): ExclusionsStore {
+  const file = exclusionsFile();
+  if (!fs.existsSync(file)) return { version: 1, scopes: {} };
+  try {
+    if (fs.statSync(file).size > 1024 * 1024) return { version: 1, scopes: {} };
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (parsed?.version !== 1 || !parsed.scopes || typeof parsed.scopes !== "object") return { version: 1, scopes: {} };
+    const scopes: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed.scopes)) {
+      if (!Array.isArray(v)) continue;
+      try { validateName(k); } catch { continue; }
+      scopes[k] = [...new Set(v.filter((p): p is string => typeof p === "string" && path.isAbsolute(p) && p !== "/" && !/[\r\n\0]/.test(p)))].slice(0, MAX_EXCLUSIONS_PER_SCOPE);
+    }
+    return { version: 1, scopes };
+  } catch { return { version: 1, scopes: {} }; }
+}
+
+export function editExclusionsStore(mutate: (store: ExclusionsStore) => void): ExclusionsStore {
+  fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  const file = exclusionsFile(), release = acquireLock(file + ".lock");
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    const store = readExclusionsStore();
+    mutate(store);
+    for (const key of Object.keys(store.scopes)) if (!store.scopes[key]?.length) delete store.scopes[key];
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2) + "\n", { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return store;
+  } finally {
+    release();
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+export function normalizeExcludePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error("Specify a file or folder path");
+  if (/[\r\n\0]/.test(trimmed)) throw new Error("Path cannot contain line breaks or NUL");
+  const expanded = trimmed === "~" ? os.homedir() : trimmed.startsWith("~/") ? path.join(os.homedir(), trimmed.slice(2)) : trimmed;
+  let resolved = path.resolve(expanded).replace(/\/+$/, "") || "/";
+  if (resolved === "/") throw new Error('Refusing to de-index root "/"; de-index a specific folder or scope instead');
+  try {
+    if (fs.existsSync(resolved)) resolved = fs.realpathSync(resolved).replace(/\/+$/, "") || "/";
+  } catch { /* keep normalized path for already-deleted entries */ }
+  if (resolved === "/") throw new Error('Refusing to de-index root "/"');
+  return resolved;
+}
+
+export function listExclusions(scope: string): string[] {
+  validateName(scope);
+  return readExclusionsStore().scopes[scope] ?? [];
+}
+
+export function addExclusions(scope: string, paths: string[]): string[] {
+  validateName(scope);
+  const cleaned = paths.map(normalizeExcludePath);
+  const store = editExclusionsStore(s => {
+    const next = [...new Set([...(s.scopes[scope] ?? []), ...cleaned])].sort();
+    if (next.length > MAX_EXCLUSIONS_PER_SCOPE) throw new Error(`At most ${MAX_EXCLUSIONS_PER_SCOPE} excluded paths per scope`);
+    s.scopes[scope] = next;
+  });
+  return store.scopes[scope] ?? [];
+}
+
+export function removeExclusion(scope: string, target: string): { scope: string; removed: boolean; exclusions: string[] } {
+  validateName(scope);
+  const clean = normalizeExcludePath(target);
+  let removed = false;
+  const store = editExclusionsStore(s => {
+    const prev = s.scopes[scope] ?? [];
+    const next = prev.filter(p => p !== clean);
+    removed = next.length !== prev.length;
+    s.scopes[scope] = next;
+  });
+  return { scope, removed, exclusions: store.scopes[scope] ?? [] };
+}
+
+export function scopeExcludeRules(scope: string, roots: string[]): string[] {
+  const saved = listExclusions(scope);
+  if (!saved.length) return [];
+  const rules: string[] = [];
+  for (const p of saved) {
+    for (const root of roots) {
+      const cleanRoot = root.replace(/\/+$/, "") || "/";
+      if (cleanRoot === "/") {
+        rules.push(p);
+      } else if (p === cleanRoot || p.startsWith(cleanRoot + "/")) {
+        const rel = path.relative(cleanRoot, p);
+        if (rel && !rel.startsWith("..")) rules.push("/" + rel);
+      }
+    }
+  }
+  return [...new Set(rules)];
+}

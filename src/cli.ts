@@ -21,7 +21,8 @@ import { serveLiveWorker } from './live-process';
 import {directoryListingChild,retryCommand} from './targeted-rescan';
 import {journalStatus,requestJournalMerge} from './journal-status';
 import {compactIndex,compactionStatus,reconcileIndex} from './compaction';
-import {catchUpRecent} from './catch-up';
+import {catchUpRecent,extendIndex} from './catch-up';
+import {deindexPaths,deindexScope,listExclusions,removeExclusion} from './deindex';
 import { prepareSearch, indexProperties, searchIndexStatus } from './path-search';
 import {combineIndexes} from './combine';
 import {changeFavorites} from './file-filters';
@@ -45,7 +46,7 @@ function stopSetup() {
 interface Flags {
   scope?: string; paths: string[]; name?: string; preset?: string; opts: EngineOpts;
   limit: number; json: boolean; nul: boolean; tui: boolean; fresh: boolean; progress: boolean;
-  replace: boolean; names: boolean; port: number; interval: number; help: boolean; version: boolean;
+  replace: boolean; names: boolean; port: number; interval: number; help: boolean; version: boolean; noExclude: boolean;
   model?:string;python?:string;ocr?:boolean;ocrPages?:number;literal?:boolean;
   socket?: string; snapshot: boolean; maxFiles: number; seconds: number; kind: string; idleSeconds: number; offset: number; parentBound: boolean; query: string; live?: boolean; liveIndexes: string[]; rows:number;sources:string[];under:string[];
 }
@@ -56,7 +57,7 @@ function numeric(value: string, name: string, min: number, max: number): number 
 }
 function parseFlags(argv: string[]): { pos: string[]; flags: Flags } {
   const flags: Flags = { paths: [], opts: {}, limit: 300, json: false, nul: false, tui: false, fresh: false,
-    progress: false, replace: false, names: false, port: 39217, interval: 1, help: false, version: false, snapshot: false, maxFiles: 500, seconds: 60, kind: "audio", idleSeconds: 300, offset: 0, parentBound: false, query: "",liveIndexes:[],rows:10000000,sources:[],under:[] };
+    progress: false, replace: false, names: false, port: 39217, interval: 1, help: false, version: false, noExclude: false, snapshot: false, maxFiles: 500, seconds: 60, kind: "audio", idleSeconds: 300, offset: 0, parentBound: false, query: "",liveIndexes:[],rows:10000000,sources:[],under:[] };
   const pos: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -70,6 +71,7 @@ function parseFlags(argv: string[]): { pos: string[]; flags: Flags } {
       case "--limit": case "-n": flags.limit = numeric(value(), a, 1, 1000); if (!Number.isInteger(flags.limit)) throw new Error("Limit must be an integer"); break;
       case "--max-age": flags.opts.indexMaxAgeMinutes = String(numeric(value(), a, 1, 10080)); break;
       case "--exclude": flags.opts.extraExcludes = [flags.opts.extraExcludes, value()].filter(Boolean).join(","); break;
+      case "--no-exclude": flags.noExclude = true; break;
       case "--hidden": flags.opts.includeHidden = true; break;
       case "--exhaustive": flags.opts.exhaustive = true; break;
       case "--no-exhaustive": flags.opts.exhaustive = false; break;
@@ -196,7 +198,10 @@ Path indexes store names and paths; fe content index explicitly prepares local d
   fe journal [merge] --index NAME                           inspect counts or request a live merge
   fe retries [import FD-DIAGNOSTICS] --index NAME            inspect or seed directory recovery
   fe reconcile --index NAME                                 explicitly scan configured roots
-  fe catch-up [2d|12h|90m] [--under DIR]... --index NAME    journal files changed in a window (repairs dropped events, no rescan)
+  fe catch-up [auto|2d|12h|90m] [--under DIR]... --index NAME  smartly index recently changed files without a full rescan
+  fe extend DIR... --index NAME                               smartly add/refresh folder(s) inside an existing index
+  fe deindex PATH... --index NAME [--no-exclude]              remove path/folder from index & exclude it (files untouched)
+  fe deindex list|restore PATH|scope --index NAME             list exclusions, re-include a folder, or drop a scope cache
   fe search 'content:"quarterly revenue" ext:pdf' --index NAME --json
 Text/code, extractable PDFs and macOS Office/RTF are supported within reported limits. Local OCR is explicit with --ocr.
 `;
@@ -371,9 +376,32 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
     case 'journal':{if(rest.length>1||(rest.length&&rest[0]!=='merge'))throw new Error('Usage: fe journal [merge] --index NAME');const {scope}=selection(flags);console.log(JSON.stringify(rest.length?requestJournalMerge(scope):journalStatus(scope)));return;}
     case 'compact':{if(rest.length>1||(rest.length&&rest[0]!=='status'))throw new Error('Usage: fe compact [status] --index NAME');const {scope}=selection(flags);console.log(JSON.stringify(rest[0]==='status'?compactionStatus(scope):await compactIndex(scope,flags.seconds,flags.rows)));return;}
     case 'catch-up':{
-      const {scope}=selection(flags),m=/^(\d+(?:\.\d+)?)([mhd])$/.exec(rest[0]||'2d');
-      if(!m||rest.length>1)throw new Error('Usage: fe catch-up [2d|12h|90m] --index NAME');
-      console.log(JSON.stringify(await catchUpRecent(scope,Number(m[1])*({m:60,h:3600,d:86400} as Record<string,number>)[m[2]],flags.under)));return;
+      const {scope}=selection(flags),raw=rest[0]||'auto';
+      if(rest.length>1)throw new Error('Usage: fe catch-up [auto|2d|12h|90m] [--under DIR]... --index NAME');
+      let windowSeconds=0;
+      if(raw!=='auto'){
+        const m=/^(\d+(?:\.\d+)?)([mhd])$/.exec(raw);
+        if(!m)throw new Error('Usage: fe catch-up [auto|2d|12h|90m] --index NAME');
+        windowSeconds=Number(m[1])*({m:60,h:3600,d:86400} as Record<string,number>)[m[2]];
+      }
+      console.log(JSON.stringify(await catchUpRecent(scope,windowSeconds,flags.under)));return;
+    }
+    case 'extend':{
+      const {scope}=selection(flags),targets=[...flags.under,...flags.paths,...rest];
+      if(!targets.length)throw new Error('Usage: fe extend DIR... --index NAME');
+      console.log(JSON.stringify(await extendIndex(scope,targets)));return;
+    }
+    case 'deindex':{
+      const {scope}=selection(flags);
+      if(rest[0]==='list'&&rest.length===1){console.log(JSON.stringify({index:scope,exclusions:listExclusions(scope)}));return;}
+      if(rest[0]==='restore'){
+        if(rest.length!==2)throw new Error('Usage: fe deindex restore PATH --index NAME');
+        console.log(JSON.stringify(removeExclusion(scope,rest[1])));return;
+      }
+      if(rest[0]==='scope'&&rest.length===1){console.log(JSON.stringify(deindexScope(scope)));return;}
+      const targets=[...flags.paths,...rest];
+      if(!targets.length)throw new Error('Usage: fe deindex PATH... --index NAME [--no-exclude] | fe deindex list|restore PATH|scope --index NAME');
+      console.log(JSON.stringify(deindexPaths(scope,targets,!flags.noExclude)));return;
     }
     case 'reconcile':{const {scope}=selection(flags);console.log(JSON.stringify(await reconcileIndex(scope)));return;}
     case 'combine': {if(!flags.name)throw new Error('Use fe combine --name everything');console.log(JSON.stringify(await combineIndexes(flags.name,flags.sources,flags.replace,flags.seconds)));return;}

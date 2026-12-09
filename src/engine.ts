@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "crypto";
 import { Transform } from "stream";
 import { pipeline, finished } from "stream/promises";
 import { once } from "events";
-import { acquireLock, BUILTIN_SCOPES, IndexOptions, profile, profiles, validateName } from "./catalog";
+import { acquireLock, BUILTIN_SCOPES, IndexOptions, profile, profiles, scopeExcludeRules, validateName } from "./catalog";
 import { MEDIA_FIELDS, NumericFilter, normalizeQuery, numericFilters } from "./smart-query";
 import { deltaFor } from "./delta";
 import {CloudScanDiagnostics} from './scan-diagnostics';
@@ -151,9 +151,11 @@ export function effectiveOptions(scope: Scope, opts: EngineOpts = {}): EngineOpt
 }
 
 export function scanExcludes(scope: Scope, opts: EngineOpts): string[] {
+  const roots = scopePaths(scope, opts);
   return [...(opts.exhaustive ? [] : BASE_EXCLUDES),
     ...GG_SCAN_EXCLUDES,
     ...(opts.extraExcludes || '').split(',').map(s=>s.trim()).filter(Boolean),
+    ...scopeExcludeRules(scope, roots),
     ...(scope === 'all' ? opts.exhaustive ? ['/dev','/proc','/sys','/System/Volumes/Data'] : ALL_EXCLUDES : [])];
 }
 

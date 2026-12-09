@@ -26,6 +26,7 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
   }
   var lastAction=""
   var lastFolder=""
+  var lastDeindexed=""
   private let fixtures=[FEItem(path:"/tmp/fe-test-a.mp3"),FEItem(path:"/tmp/fe-test-b.mp3"),FEItem(path:"/tmp/fe-test-c.mp3")]
   func cachedResult(at row:Int)->FEItem? {fixtures.indices.contains(row) ? fixtures[row] : nil}
   var viewport=0..<0
@@ -39,6 +40,7 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
   func copySelectionPaths() {lastAction="paths"}
   func filterSelectionTypes() {lastAction="types"}
   func searchInFolder(_ path:String) {lastFolder=path}
+  func deindexFolder(_ path:String?=nil) {lastDeindexed=path ?? ""}
   func openTerminal(_ path:String) {}
   func copyName(_ path:String) {}
   func copyFile(_ path:String) {}
@@ -94,7 +96,10 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
     guard let copy=menu.items.first(where:{$0.title=="Copy Paths"}),let action=copy.action else {fatalError("Copy paths action missing")}
     precondition(app.sendAction(action,to:copy.target,from:copy) && model.lastAction=="paths")
     let other=mouseEvent(.rightMouseDown,table:table,window:window,row:0,flags:[])
-    precondition(table.menu(for:other) != nil && model.selectedRows==IndexSet(integer:0),"Right-clicking an unselected row selects it")
+    guard let singleMenu=table.menu(for:other) else {fatalError("Missing single-row context menu")}
+    precondition(model.selectedRows==IndexSet(integer:0),"Right-clicking an unselected row selects it")
+    guard let deindexItem=singleMenu.items.first(where:{$0.title=="De-index This Folder"}),let deindexAction=deindexItem.action else {fatalError("Missing De-index This Folder context action")}
+    precondition(app.sendAction(deindexAction,to:deindexItem.target,from:deindexItem) && model.lastDeindexed=="/tmp/fe-test-a.mp3","De-index context action must target the selected row")
     guard let doubleAction=table.doubleAction else {fatalError("Double-click action missing")}
     precondition(app.sendAction(doubleAction,to:table.target,from:table) && model.lastAction=="open")
     model.lastAction="";model.canInteractWithResults=false

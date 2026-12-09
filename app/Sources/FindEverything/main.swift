@@ -173,6 +173,7 @@ final class Model: ObservableObject {
   private var lastLivePoll=Date.distantPast
   var updateLiveService: (() -> Void)?
   @Published var searchNote = ""
+  @Published var excludedFolders: [String] = []
   @Published private(set) var inputHint:String?
   @Published private(set) var unknownProperties=0
   @Published var totalMatches: Int?
@@ -1127,6 +1128,167 @@ final class Model: ObservableObject {
     }
   }
 
+  func loadExclusions() {
+    let index = scope.rawValue
+    Task {
+      guard let out = try? await runTool(["deindex", "list", "--index", index, "--json"]),
+            let reply = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
+            let list = reply["exclusions"] as? [String] else { return }
+      if scope.rawValue == index { excludedFolders = list }
+    }
+  }
+
+  func smartCatchUp() {
+    guard !indexing else { return }
+    indexing = true; errorMessage = nil; indexProgress = nil
+    let index = scope.rawValue; indexingTarget = scope.label
+    indexingStatus = "Smart catch-up (scanning recent changes)…"
+    enrichmentTask = Task {
+      defer { finishIndexing() }
+      do {
+        let out = try await runTool(["catch-up", "auto", "--index", index, "--json"])
+        guard let reply = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any] else {
+          throw NSError(domain: "fe", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid catch-up response"])
+        }
+        let recorded = reply["recorded"] as? Int ?? 0
+        let synced = reply["synced"] as? Bool ?? false
+        let remaining = reply["remainingBehind"] as? Int ?? 0
+        await loadIndexes()
+        if recorded == 0 {
+          showToast("Index is already up to date")
+        } else if synced {
+          showToast("Smart catch-up synced \(recorded) recent paths")
+        } else {
+          showToast("Recorded \(recorded) paths (\(remaining) pending sync)")
+        }
+        refreshResults()
+      } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+    }
+  }
+
+  func extendWithFolder() {
+    guard !indexing else { return }
+    let picker = NSOpenPanel()
+    picker.title = "Extend or refresh folders in \(scope.label)"
+    picker.message = "Scans only the selected folders and updates this index without rebuilding everything."
+    picker.prompt = "Extend Index"
+    picker.canChooseFiles = false; picker.canChooseDirectories = true
+    picker.allowsMultipleSelection = true
+    guard picker.runModal() == .OK, !picker.urls.isEmpty else { return }
+    let folders = picker.urls.map(\.path)
+    let index = scope.rawValue
+    indexing = true; errorMessage = nil; indexProgress = nil; indexingTarget = scope.label
+    indexingStatus = "Extending \(scope.label) with \(folders.count) folder\(folders.count == 1 ? "" : "s")…"
+    enrichmentTask = Task {
+      defer { finishIndexing() }
+      do {
+        let out = try await runTool(["extend"] + folders + ["--index", index, "--json"])
+        let reply = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any]
+        let added = reply?["added"] as? Int ?? 0
+        let updated = reply?["updated"] as? Int ?? 0
+        let removed = reply?["removed"] as? Int ?? 0
+        await loadIndexes()
+        showToast("Extended \(index): +\(added) added · \(updated) updated · \(removed) pruned")
+        refreshResults()
+      } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+    }
+  }
+
+  func deindexFolder(_ rawPath: String? = nil) {
+    guard !indexing else { return }
+    let targets: [String]
+    if let p = rawPath, !p.isEmpty {
+      let indexed = items.first(where: { $0.path == p })?.indexedDirectory
+      var isDir: ObjCBool = false
+      if indexed == nil { FileManager.default.fileExists(atPath: p, isDirectory: &isDir) }
+      let folder = (indexed ?? isDir.boolValue) ? p : (p as NSString).deletingLastPathComponent
+      guard folder != "/" && !folder.isEmpty else {
+        showToast("Cannot de-index root /; use De-index Scope instead")
+        return
+      }
+      targets = [folder]
+    } else {
+      let picker = NSOpenPanel()
+      picker.title = "De-index folders from \(scope.label)"
+      picker.message = "Removes these folders from Find Everything and excludes them from future scans. Your original files are never modified or deleted."
+      picker.prompt = "De-index"
+      picker.canChooseFiles = false; picker.canChooseDirectories = true
+      picker.allowsMultipleSelection = true
+      guard picker.runModal() == .OK, !picker.urls.isEmpty else { return }
+      targets = picker.urls.map(\.path)
+    }
+    let index = scope.rawValue
+    indexing = true; errorMessage = nil; indexProgress = nil; indexingTarget = scope.label
+    indexingStatus = "De-indexing \(targets.count) folder\(targets.count == 1 ? "" : "s")…"
+    enrichmentTask = Task {
+      defer { finishIndexing() }
+      do {
+        let out = try await runTool(["deindex"] + targets + ["--index", index, "--json"])
+        let reply = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any]
+        let removed = reply?["removedFiles"] as? Int ?? 0
+        if let list = reply?["exclusions"] as? [String], scope.rawValue == index { excludedFolders = list }
+        await loadIndexes()
+        showToast("De-indexed \(removed) entries (files untouched)")
+        refreshResults()
+      } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+    }
+  }
+
+  func restoreExcludedFolder(_ folder: String) {
+    guard !indexing else { return }
+    let index = scope.rawValue
+    indexing = true; errorMessage = nil; indexProgress = nil; indexingTarget = scope.label
+    indexingStatus = "Restoring \((folder as NSString).lastPathComponent)…"
+    enrichmentTask = Task {
+      defer { finishIndexing() }
+      do {
+        let out = try await runTool(["deindex", "restore", folder, "--index", index, "--json"])
+        if let reply = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
+           let list = reply["exclusions"] as? [String], scope.rawValue == index {
+          excludedFolders = list
+        }
+        var reindexed = 0
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: folder, isDirectory: &isDir), isDir.boolValue,
+           let extOut = try? await runTool(["extend", folder, "--index", index, "--json"]),
+           let extReply = try? JSONSerialization.jsonObject(with: Data(extOut.utf8)) as? [String: Any] {
+          reindexed = (extReply["added"] as? Int ?? 0) + (extReply["updated"] as? Int ?? 0)
+        }
+        await loadIndexes()
+        showToast(reindexed > 0 ? "Restored & indexed \(reindexed) paths" : "Removed exclusion for \((folder as NSString).lastPathComponent)")
+        refreshResults()
+      } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+    }
+  }
+
+  func deindexCurrentScope() {
+    guard !indexing else { return }
+    let index = scope.rawValue
+    let label = scope.label
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "De-index “\(label)”?"
+    alert.informativeText = "This deletes only Find Everything's index cache for “\(index)” to free disk space. Your original files on disk are never modified or deleted."
+    alert.addButton(withTitle: "De-index Scope")
+    alert.addButton(withTitle: "Cancel")
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    indexing = true; errorMessage = nil; indexProgress = nil; indexingTarget = label
+    indexingStatus = "De-indexing scope \(label)…"
+    enrichmentTask = Task {
+      defer { finishIndexing() }
+      do {
+        let out = try await runTool(["deindex", "scope", "--index", index, "--json"])
+        let reply = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any]
+        let freed = reply?["freedBytes"] as? Int64 ?? 0
+        excludedFolders = []
+        await loadIndexes()
+        let sizeText = ByteCountFormatter.string(fromByteCount: freed, countStyle: .file)
+        showToast("De-indexed \(label) · freed \(sizeText)")
+        refreshResults()
+      } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+    }
+  }
+
   func enrich(repair: Bool = false) {
     guard !indexing else { return }
     indexing = true; errorMessage = nil; indexingStatus = "Reading media metadata…"
@@ -1609,6 +1771,9 @@ final class Model: ObservableObject {
         }
       },
       ActItem(title: "Refresh Results", hint: "⌘R") { m, _ in m.refreshResults() },
+      ActItem(title: "Smart Catch-Up Index", hint: "") { m, _ in m.smartCatchUp() },
+      ActItem(title: "Extend Index with Folder…", hint: "") { m, _ in m.extendWithFolder() },
+      ActItem(title: "De-index This Folder", hint: "") { m, p in m.deindexFolder(p) },
       ActItem(title: "Rebuild Index", hint: "⌘⇧R") { m, _ in m.rebuild() },
       ActItem(title: "Index Folder or Project…", hint: "") { m, _ in m.indexFolder() },
       ActItem(title: "Reload Saved Indexes", hint: "") { m, _ in Task { await m.loadIndexes() } },
@@ -1628,7 +1793,7 @@ final class Model: ObservableObject {
 
   func runAction(_ i: Int) {
     guard let a = actItems[safe: i] else { return }
-    let global = ["Focus Search", "Switch Scope", "Toggle Details", "Switch Window / Popup", "Index Media Properties", "Copy Performance Diagnostics", "Rebuild Index", "Index Folder or Project…", "Reload Saved Indexes", "Keyboard Shortcuts", "Quit Find Everything"]
+    let global = ["Focus Search", "Switch Scope", "Toggle Details", "Switch Window / Popup", "Index Media Properties", "Copy Performance Diagnostics", "Smart Catch-Up Index", "Extend Index with Folder…", "Rebuild Index", "Index Folder or Project…", "Reload Saved Indexes", "Keyboard Shortcuts", "Quit Find Everything"]
     guard currentItem != nil || actMenu == .scopes || global.contains(a.title) else { return }
     a.run(self, currentItem?.path ?? "")
     // A submenu push keeps the panel open; everything else closes it.

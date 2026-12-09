@@ -128,10 +128,33 @@ struct SearchOptionsView: View {
       Text("The macOS file journal updates changed paths. Older journal gaps are reported here; they never trigger a hidden full scan.").font(.caption).foregroundStyle(palette.muted)
       Picker("Current index",selection:$m.scope) { ForEach(m.availableScopes) { Text($0.label).tag($0) } }
       Text(m.indexSummaries[m.scope.rawValue] ?? "No index summary").font(.caption).foregroundStyle(palette.muted).textSelection(.enabled)
+      HStack {
+        Button("Smart catch-up") {m.showOptions=false;m.smartCatchUp()}
+        Button("Extend with folder…") {m.showOptions=false;m.extendWithFolder()}
+      }.disabled(m.indexing)
+      Text("Smart catch-up scans only recent changes since the last indexed file and merges them directly into the fast search index without a full rebuild.").font(.caption).foregroundStyle(palette.muted)
       HStack {Button("Prepare fast search") {m.showOptions=false;m.prepareLookup()};Button("Cache file size and date") {m.showOptions=false;m.prepareLookup(properties:true)}}.disabled(m.indexing)
       Button("Combine saved indexes") {m.showOptions=false;m.combineLookups()}.disabled(m.indexing)
       Button("Merge saved changes (resume)") {m.showOptions=false;m.compactSavedIndex()}.disabled(m.indexing)
       Text("Combines the saved index and recorded changes. Lost journal history requires an explicit rebuild below.").font(.caption).foregroundStyle(palette.muted)
+      Divider()
+      Text("De-index & exclusions").fontWeight(.semibold)
+      HStack {
+        Button("De-index folder…") {m.showOptions=false;m.deindexFolder()}
+        Button("De-index current scope…") {m.showOptions=false;m.deindexCurrentScope()}
+      }.disabled(m.indexing)
+      if m.excludedFolders.isEmpty {
+        Text("No de-indexed folders in \(m.scope.label). Right-click any result to de-index its folder.").font(.caption).foregroundStyle(palette.muted)
+      } else {
+        ForEach(m.excludedFolders, id: \.self) { folder in
+          HStack {
+            Text(folder).font(.system(size:11,design:.monospaced)).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Button("Restore") {m.restoreExcludedFolder(folder)}.disabled(m.indexing)
+          }
+        }
+      }
+      Text("De-indexing removes paths from Find Everything and excludes them from future scans. Your original files are never modified or deleted.").font(.caption).foregroundStyle(palette.muted)
       Divider()
       Text("Document contents").fontWeight(.semibold)
       Text("content:\"quarterly revenue\" ext:pdf").font(.system(size:12,design:.monospaced)).textSelection(.enabled)
@@ -148,7 +171,7 @@ struct SearchOptionsView: View {
       Text("The inclusive rebuild also searches Library, .local and mounted volumes within the selected roots. Explicit exclusions and macOS permissions still apply. It can take longer and use more disk space.").font(.caption).foregroundStyle(palette.muted)
       Text("Rebuild reads the configured roots again. Use it only when you explicitly want to reconcile an older snapshot.").font(.caption).foregroundStyle(palette.muted)
       DisclosureGroup("Current search details") { Text(m.searchNote.isEmpty ? "No additional details" : m.searchNote).font(.caption).foregroundStyle(palette.muted).textSelection(.enabled) }
-    }
+    }.onAppear { m.loadExclusions() }.onChange(of: m.scope) { _ in m.loadExclusions() }
   }
   private var audio: some View {
     VStack(alignment:.leading,spacing:12) {

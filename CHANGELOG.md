@@ -4,6 +4,7 @@
 - Accelerate 17M+ index searches by streaming broad prefix queries by relevance bucket over `file_names`, intersecting multi-word filename queries inside FTS5, deferring `directories` joins to the final result page, and avoiding forced full-index scans on selective property sorts.
 - Eliminate per-query SQLite rollback-journal `fsync` writes in the disposable count cache, move row metadata `stat` calls off the main thread with negative caching and extension-shared `UTType` icons, memoize live exclusion globs, and keep the parent-bound search service warm for 30 minutes instead of restarting every 60 seconds.
 - Bridge multi-day `sort:new` index gaps dynamically (up to 14 days) by real file modification time across active working folders without disk writes or repeated timeouts on disabled Spotlight; tighten compact `Name`/`Path` column spacing with a persisted, drag-resizable `Name` column width (240 pt default, double-click reset).
+- Add smart incremental index updates (`fe catch-up auto` and `fe extend <folder>...`) that merge recent changes or specific folders directly into the fast SQLite lookup without a full rebuild, plus reversible de-indexing (`fe deindex <path>...`, `fe deindex list|restore`, `fe deindex scope`) with per-scope exclusions, right-click `"De-index This Folder"`, `⌘K` actions, and Settings → Indexes controls that never modify user files on disk.
 
 ## 0.3.54
 

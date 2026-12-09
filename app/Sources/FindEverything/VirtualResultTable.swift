@@ -185,6 +185,7 @@ struct VirtualResultTable: NSViewRepresentable {
       if count==1 {
         menu.addItem(.separator())
         menu.addItem(menuItem("Search in This Folder") {m.searchInFolder(result.path)})
+        menu.addItem(menuItem("De-index This Folder") {m.deindexFolder(result.path)})
         menu.addItem(menuItem("Open in Terminal") {m.openTerminal(result.path)})
         menu.addItem(menuItem("Copy Name") {m.copyName(result.path)})
         menu.addItem(menuItem("Copy File") {m.copyFile(result.path)})
