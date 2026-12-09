@@ -1,4 +1,4 @@
-## Unreleased
+## 0.3.55
 
 - Fix first-mouse clicking, window activation, and focus preservation when clicking into the search input or results table from another app; disable background-drag interception in window mode, keep startup-cached and preview rows immediately clickable, and add `⌥`-click row folder drill-down plus interactive folder path breadcrumbs.
 - Accelerate 17M+ index searches by streaming broad prefix queries by relevance bucket over `file_names`, intersecting multi-word filename queries inside FTS5, deferring `directories` joins to the final result page, and avoiding forced full-index scans on selective property sorts.

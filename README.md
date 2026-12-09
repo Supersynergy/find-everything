@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/release/images/hero.png" alt="Find Everything native macOS UI showing instant PDF search across 18.1M indexed files, quick-filter chips, and the structured Scope Popover with one-click refresh and folder removal." width="960">
+  <img src="./docs/release/images/hero.png" alt="Find Everything 0.3.55 native macOS UI showing instant PDF search across 18.1M indexed files, quick-filter chips, and the structured Scope Popover with one-click refresh and folder removal." width="960">
 </p>
 
 <h1 align="center">Find Everything</h1>
@@ -19,41 +19,63 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS_15%2B-Apple_Silicon-000000?style=flat-square&logo=apple" alt="macOS 15+ Apple Silicon">
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.55"><img src="https://img.shields.io/badge/Release-v0.3.55_Apple_Silicon-2563EB?style=flat-square&logo=apple" alt="Release v0.3.55"></a>
   <img src="https://img.shields.io/badge/Speed-Sub--50ms_SQLite_FTS5-059669?style=flat-square" alt="Sub-50ms Search">
-  <img src="https://img.shields.io/badge/Scale-18M%2B_Files_Tested-2563EB?style=flat-square" alt="18M+ Files">
+  <img src="https://img.shields.io/badge/Scale-18M%2B_Files_Tested-111827?style=flat-square" alt="18M+ Files">
   <img src="https://img.shields.io/badge/Interfaces-App_%7C_CLI_%7C_MCP_%7C_Raycast-6D28D9?style=flat-square" alt="App CLI MCP Raycast">
   <img src="https://img.shields.io/badge/License-MIT-374151?style=flat-square" alt="MIT License">
 </p>
 
 <p align="center">
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.55"><strong>Download v0.3.55</strong></a> ·
   <a href="#why-find-everything">Features</a> ·
+  <a href="#how-it-compares">Comparison</a> ·
   <a href="#query-cheat-sheet">Query Cheat Sheet</a> ·
-  <a href="#smart-indexing--de-indexing">Smart Catch-Up & De-Index</a> ·
+  <a href="#smart-indexing--de-indexing">Catch-Up & De-Index</a> ·
   <a href="#quick-start--build">Quick Start</a> ·
-  <a href="#local-data--privacy">Privacy</a> ·
-  <a href="https://github.com/Supersynergy/find-everything/releases">Releases</a> ·
-  <a href="https://github.com/Supersynergy">SuperSynergy Profile</a>
+  <a href="#local-data--privacy">Privacy</a>
 </p>
+
+---
+
+<a id="whats-new"></a>
+
+## What's New in 0.3.55
+
+- **Smart Catch-Up & Folder Extend:** Bridge multi-day gaps in seconds (`fe catch-up auto`) or refresh a single folder (`fe extend <dir>`) directly inside SQLite without rebuilding an 18M-file index.
+- **Reversible De-Indexing:** Remove noisy folders from search and future scans via right-click (`De-index This Folder`), `×` in the Scope Popover, or `fe deindex`. Restore in 1 click; original files on disk are never touched.
+- **Scope Popover & Quick-Filter Bar:** Per-scope counts, 1-click refresh (`↻`), inline `×` removal, bottom `+ Add Folder or Project…`, plus 1-click filter chips (`Newest`, `Today`, `7 Days`, `PDF`, `Docs`, `Images`, `Audio`, `Video`, `Code`, `>10 MB`).
+- **Complete Native macOS Menu Bar & Zero-Wear Speed:** Full 7-menu bar, drag-resizable `Name` / `Path` columns, first-mouse click fixes, zero-fsync count caching, and WAL `query_only` recovery.
 
 ---
 
 <a id="why-find-everything"></a>
 
-## Why Find Everything?
-
-macOS Spotlight slows down, skips developer folders, or gets turned off on big drives. **Find Everything** gives you a native SwiftUI/AppKit desktop app, JSON CLI, and MCP server backed by a fast local SQLite FTS5 index designed for **tens of millions of files** with minimal SSD wear.
+## Features at a Glance
 
 | Capability | What You Get |
 | --- | --- |
-| **Instant 18M+ File Search** | Sub-50 ms SQLite trigram lookups, multi-word FTS5 intersection, zero-fsync count caching, and off-main-thread `stat()` with cached `UTType` icons. |
-| **Smart Incremental Updates** | Update an 18M-file index in seconds with `fe catch-up auto` or refresh a single folder via `fe extend <folder>`. No full rebuilds required. |
-| **Reversible De-Indexing** | Right-click any result (`De-index This Folder`), click `×` in the Scope Popover, or run `fe deindex <path>`. Original files on disk are never touched. |
-| **Structured Scope Popover** | Switch between `All (/)`, `Home`, `Downloads`, `Documents`, `Applications`, and your own project folders with live counts, 1-click refresh (`↻`), inline `×` removal, and `+ Add Folder or Project…`. |
-| **Quick-Filter Bar & Resizable Columns** | 1-click chips (`Newest`, `Today`, `7 Days`, `PDF`, `Docs`, `Images`, `Audio`, `Video`, `Code`, `>10 MB`), drag-resizable `Name` / `Path` columns, `⌥`-click folder drill-down, and clickable path breadcrumbs. |
-| **Full Native macOS Menu Bar** | Complete 7-menu bar (`Find Everything`, `File`, `Edit`, `View`, `Index`, `Window`, `Help`), Quick Look (`Space`), `⌘K` command palette, window or floating popup mode (`⌘⇧W`). |
-| **Built-In Storage Inspector** | On-demand folder tree, treemap, largest items, extension breakdown, duplicate grouping, and SSH-aware `fe remote` commands ([Storage docs](docs/STORAGE.md)). |
-| **Document Text, OCR & Media** | Opt-in local PDF/Office/OCR text search (`content:"quarterly revenue"`), audio/media metadata (`audio: duration:<1s`), and optional Instantfind meaning search ([Instantfind docs](docs/INSTANTFIND.md)). |
+| **Instant 18M+ File Search** | Sub-50 ms SQLite FTS5 trigram lookups, multi-word intersection, zero-fsync count cache, and off-main-thread `stat()` with cached `UTType` icons. |
+| **Smart Incremental Updates** | `fe catch-up auto` and `fe extend <folder>` merge recent changes directly into SQLite in milliseconds to seconds instead of full rescans. |
+| **Reversible De-Indexing** | Right-click `De-index This Folder`, Scope Popover `×`, or `fe deindex` with per-scope `exclusions.json` and 1-click `Restore`. |
+| **Power-User macOS UI** | Full 7-menu bar, Quick Look (`Space`), `⌘K` palette, `⌥`-click folder drill-down, clickable breadcrumbs, window or popup mode (`⌘⇧W`). |
+| **Built-In Storage Inspector** | On-demand folder tree, treemap, largest items, extension breakdown, duplicate grouping, and SSH-aware `fe remote` ([Storage docs](docs/STORAGE.md)). |
+| **Document Text, OCR & Media** | Opt-in local PDF/Office/OCR text search (`content:"quarterly revenue"`), media metadata (`audio: duration:<1s`), and optional Instantfind meaning search ([Instantfind](docs/INSTANTFIND.md)). |
+| **CLI, JSON API & MCP Server** | Same query language for terminal scripts, Raycast, and AI coding agents via `fe mcp` over local stdio or Unix sockets. |
+| **Low SSD Wear & Explicit Control** | On first app launch, `All (/)` is scheduled once; later full rebuilds remain explicit. Warm 30-minute search service with ~0% idle CPU. |
+
+<a id="how-it-compares"></a>
+
+## How It Compares
+
+| Feature | Find Everything 0.3.55 | macOS Spotlight | `fd` / `ripgrep` CLI |
+| --- | --- | --- | --- |
+| **18M+ local files speed** | Sub-50 ms (SQLite FTS5) | Often slow or incomplete | Seconds per full walk |
+| **Works with Spotlight off** | Yes (zero Spotlight dependency) | No | Yes |
+| **Smart incremental catch-up** | Yes (`fe catch-up auto` / `fe extend`) | Opaque background daemon | Full walk every time |
+| **Reversible folder de-indexing** | Yes (UI `×` / right-click / CLI) | System Settings list only | Manual `--exclude` flags |
+| **Native UI + Quick Look + Storage** | Yes (SwiftUI/AppKit + Treemap) | Basic UI, no Storage Inspector | Terminal only |
+| **Scriptable JSON CLI & MCP** | Yes (`fe search --json`, `fe mcp`) | Limited `mdfind` | CLI only, no MCP |
 
 <p align="center">
   <img src="./docs/release/images/feature-map.svg" alt="Query examples across filename filters, cached file properties, rule-based phrases, document text, media metadata, and integrations." width="880">
@@ -64,8 +86,6 @@ macOS Spotlight slows down, skips developer folders, or gets turned off on big d
 <a id="query-cheat-sheet"></a>
 
 ## Query Cheat Sheet
-
-Combine any tokens in one line. No cloud account or AI model required.
 
 | Goal | Example Query |
 | --- | --- |
@@ -86,8 +106,6 @@ Combine any tokens in one line. No cloud account or AI model required.
 
 ## Smart Indexing & Reversible De-Indexing
 
-Keep huge indexes fresh without ever re-scanning your entire drive:
-
 ```sh
 # 1. Smart catch-up: automatically bridges the gap since your newest indexed file
 fe catch-up auto --index all --json
@@ -104,18 +122,15 @@ fe deindex restore "$HOME/noisy-cache" --index all --json
 fe deindex scope --index work --json
 ```
 
-In the native app, all four workflows are built directly into:
-- **Right-click menu:** `De-index This Folder` · `Search in This Folder`
-- **Scope Popover (`All (/) ⌄`):** `↻` Smart Refresh · `×` Remove custom folder · `+ Add Folder or Project…` · `+ Extend current…`
-- **Settings → Indexes (`⌘,`):** `Smart catch-up` · `Extend with folder…` · `De-index folder…` · `Excluded folders` with 1-click `Restore`
-
 ---
 
 <a id="quick-start--build"></a>
 
 ## Quick Start & Build from Source
 
-**Prerequisites:** macOS 15+ (Apple Silicon), Xcode Command Line Tools (`swift`), [Bun](https://bun.sh), and optional helpers (`brew install fd ripgrep fzf`).
+**Release download:** Get `FindEverything.app.zip` and `SHA256SUMS.txt` from [Release v0.3.55](https://github.com/Supersynergy/find-everything/releases/tag/v0.3.55) (macOS 15+ Apple Silicon, locally signed, not notarized). Verify checksums with `shasum -a 256 -c SHA256SUMS.txt`.
+
+**Or build & install from source** (requires macOS 15+, Xcode Command Line Tools, [Bun](https://bun.sh), and optional `brew install fd ripgrep fzf`):
 
 ```sh
 git clone https://github.com/Supersynergy/find-everything.git
@@ -128,21 +143,19 @@ bash scripts/check-keyboard.sh
 bash install.sh --local
 ```
 
-### Everyday CLI & MCP
-
 ```sh
+# Everyday CLI & MCP usage:
 fe index --path "$HOME/Documents" --name work
 fe search 'name:invoice ext:pdf !draft' --index work --json
 fe space "$HOME/Downloads" --json
-fe mcp   # Local Model Context Protocol server for AI coding agents
+fe mcp
 ```
 
 <details>
-<summary><strong>Keyboard shortcuts, signing notes & deeper docs</strong></summary>
+<summary><strong>Keyboard shortcuts & deeper documentation</strong></summary>
 
 - **Shortcuts:** `⌘F` Search · `Space` Quick Look · `↵` Open · `⌘↵` Open folder · `⌘O` Reveal in Finder · `⌘D` Preview pane · `⌘K` Command palette · `⌘1–⌘5` Switch scope · `⌥`-click row to filter by folder · `⌘,` Settings.
-- **Signing:** Release builds are locally signed (not Apple-notarized). Build from source with your own signing identity via `FE_SIGN_IDENTITY=... bash scripts/sign-app.sh 'app/Find Everything.app'`.
-- **Deep dives:** [Full feature guide](docs/FEATURES.md) · [Storage & SSH remote](docs/STORAGE.md) · [Instantfind meaning search](docs/INSTANTFIND.md) · [Benchmarks](docs/BENCHMARKS-2026-11-12.md) · [Release notes](docs/release/RELEASE-NOTES.md).
+- **Docs:** [Full feature guide](docs/FEATURES.md) · [Storage & SSH remote](docs/STORAGE.md) · [Instantfind meaning search](docs/INSTANTFIND.md) · [Benchmarks](docs/BENCHMARKS-2026-11-12.md) · [Release notes](docs/release/RELEASE-NOTES.md).
 
 </details>
 
@@ -168,6 +181,7 @@ No cloud accounts, no telemetry, no hidden background full scans. Everything sta
 <p align="center">
   <strong>Made by <a href="https://github.com/Supersynergy">SuperSynergy</a></strong> ·
   <a href="https://github.com/Supersynergy">GitHub Profile</a> ·
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.55">v0.3.55 Release</a> ·
   <a href="https://github.com/Supersynergy/find-everything/issues">Report an Issue</a> ·
   <a href="LICENSE">MIT License</a> ·
   <a href="THIRD-PARTY-NOTICES.md">Third-Party Notices</a>

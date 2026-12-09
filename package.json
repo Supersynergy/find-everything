@@ -1,7 +1,7 @@
 {
   "$schema": "https://www.raycast.com/schemas/extension.json",
   "name": "find-everything",
-  "version": "0.3.54",
+  "version": "0.3.55",
   "title": "Find Everything",
   "description": "Fast, local-first native macOS file search (18M+ files) with smart incremental indexing, reversible de-indexing, Storage Inspector, CLI & MCP. Made by SuperSynergy.",
   "homepage": "https://github.com/Supersynergy/find-everything",
