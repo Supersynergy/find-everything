@@ -16,7 +16,9 @@ struct SearchInput: NSViewRepresentable {
     m.focusSearchField = { [weak field,weak model=m] selectAll in
       guard let field,let model else {return}
       if field.stringValue != model.query {field.stringValue=model.query}
-      field.window?.makeFirstResponder(field)
+      if let window=field.window,window.firstResponder !== field,window.firstResponder !== field.currentEditor() {
+        window.makeFirstResponder(field)
+      }
       if let editor=field.currentEditor() as? NSTextView {
         if editor.string != model.query {editor.string=model.query}
         editor.setSelectedRange(selectAll ? NSRange(location:0,length:editor.string.utf16.count) : NSRange(location:editor.string.utf16.count,length:0))
@@ -40,6 +42,15 @@ struct SearchInput: NSViewRepresentable {
 
 private final class SearchTextField:NSTextField {
   var focused:(()->Void)?
+  override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
+  override func mouseDown(with event:NSEvent) {
+    focused?()
+    if let window, window.isVisible {
+      if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+      if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+    }
+    super.mouseDown(with:event)
+  }
   override func becomeFirstResponder() -> Bool {
     let accepted=super.becomeFirstResponder()
     if accepted {

@@ -223,7 +223,48 @@ import SwiftUI
     precondition(relTime(now.addingTimeInterval(-3601),now:now)=="1h 0m")
     precondition(relTime(now.addingTimeInterval(-7000),now:now)=="1h 56m")
     precondition(relTime(now.addingTimeInterval(180),now:now)=="future")
-    print("Native model: snapshot safety, preserved selections, preview paging, focus, web fallback and filter synchronization pass")
+
+    // Regression: clicking into SearchView from an inactive window or while results
+    // were focused must accept first mouse, never drag by background in window mode,
+    // never steal focus back to the table, and keep provisional preview rows clickable.
+    let clickDelegate=AppDelegate()
+    let clickModel=clickDelegate.model
+    clickModel.ensureSearchService={}
+    clickModel.testSeed(paths:["/tmp/alpha.pdf","/tmp/sub/beta.txt"],query:"alpha",snapshot:"snap-1",selection:IndexSet(integer:0),lead:0,total:2,provisional:true)
+    clickModel.searching=true
+    precondition(clickModel.canInteractWithResults,"Provisional preview results must remain immediately clickable while exact count finishes")
+    clickModel.query="changed-unfetched"
+    precondition(!clickModel.canInteractWithResults,"Stale rows for an outdated query must never accept clicks")
+    clickModel.testSeed(paths:["/tmp/alpha.pdf","/tmp/sub/beta.txt"],query:"alpha",snapshot:"snap-1",selection:IndexSet(integer:0),lead:0,total:2,provisional:false)
+
+    let clickPanel=KeyPanel(contentRect:NSRect(x:0,y:0,width:960,height:620),styleMask:[.titled,.closable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
+    clickDelegate.panel=clickPanel
+    AppDelegate.shared=clickDelegate
+    clickModel.windowMode=true
+    clickDelegate.applyWindowMode()
+    precondition(!clickPanel.isMovableByWindowBackground && !clickPanel.becomesKeyOnlyIfNeeded,"Window mode must not hijack toolbar/input clicks for background dragging")
+    let searchHost=NSHostingView(rootView:SearchView().environmentObject(clickModel))
+    clickPanel.contentView=searchHost
+    searchHost.layoutSubtreeIfNeeded()
+    settleUI()
+    guard let searchField=descendants(searchHost).compactMap({$0 as? NSTextField}).first(where:{$0.isEditable}),
+          let resultsTable=descendants(searchHost).compactMap({$0 as? NSTableView}).first else {
+      fatalError("SearchView controls not mounted")
+    }
+    precondition(searchField.acceptsFirstMouse(for:nil) && resultsTable.acceptsFirstMouse(for:nil),"Both search input and results table must accept first-mouse clicks")
+    clickModel.focusResults()
+    settleUI()
+    precondition(clickModel.resultFocused,"Expected results focus before clicking search input")
+    // Simulate clicking directly into the search field while results were focused
+    _ = clickPanel.makeFirstResponder(searchField)
+    NotificationCenter.default.post(name:NSWindow.didBecomeKeyNotification,object:clickPanel)
+    settleUI()
+    precondition(clickModel.inputFocus == .search && (clickPanel.firstResponder is NSText || clickPanel.firstResponder === searchField),"didBecomeKey and table updates must never steal focus out of the clicked search input")
+    clickModel.searchInFolder("/tmp/sub/beta.txt")
+    precondition(SearchQueryOptions.unquoted(SearchQueryOptions.value("in",in:clickModel.query))=="/tmp/sub/","Folder drill-down must restrict search to containing directory")
+    clickPanel.contentView=nil
+
+    print("Native model: snapshot safety, preserved selections, preview paging, focus, click-in, folder drill-down, web fallback and filter synchronization pass")
   }
   @MainActor static func settleUI() {RunLoop.current.run(until:Date(timeIntervalSinceNow:0.15))}
   @MainActor static func descendants(_ view:NSView)->[NSView] {

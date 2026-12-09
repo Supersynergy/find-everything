@@ -14,9 +14,19 @@ import {recoverPublishedCompaction} from './compaction-recovery';
 import {initDirectoryRetries,eligibleDirectory,queueDirectory,recoverDirectory,seedScanDirectories} from './targeted-rescan';
 const exec = promisify(execFile);
 const under = (p: string, root: string) => p === root || p.startsWith(root.endsWith("/") ? root : root + "/");
+const globCache = new Map<string, { match(path: string): boolean }>();
+function compiledGlob(pattern: string) {
+  let g = globCache.get(pattern);
+  if (!g) {
+    if (globCache.size >= 512) globCache.clear();
+    g = new Bun.Glob(pattern);
+    globCache.set(pattern, g);
+  }
+  return g;
+}
 function excluded(p:string,root:string,patterns:string[]) {
   const relative=path.relative(root,p),parts=relative.split(path.sep);
-  return patterns.some(e=>e.startsWith('/') ? relative===e.slice(1)||relative.startsWith(e.slice(1)+'/') : new Bun.Glob(e).match(relative)||parts.some(part=>new Bun.Glob(e).match(part)));
+  return patterns.some(e=>e.startsWith('/') ? relative===e.slice(1)||relative.startsWith(e.slice(1)+'/') : compiledGlob(e).match(relative)||parts.some(part=>compiledGlob(e).match(part)));
 }
 declare const Bun: { Glob: new (pattern: string) => { match(path: string): boolean }; gc(force:boolean):number };
 const helper = () => process.env.FE_EVENTS_HELPER || path.join(HOME,"Applications/Find Everything.app/Contents/Helpers/fe-events");

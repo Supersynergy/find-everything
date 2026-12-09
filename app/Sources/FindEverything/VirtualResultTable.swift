@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// AppKit keeps per-row bookkeeping even when cell views are reused.
 /// Bound that bookkeeping while retaining global result coordinates.
@@ -47,9 +48,17 @@ private final class ResultHostingView:NSHostingView<AnyView> {
 private final class ResultTableView:NSTableView {
   var menuForRow:((Int)->NSMenu?)?
   var beginMouseSelection:((Int)->Bool)?
+  var drillIntoFolder:((Int)->Bool)?
+  override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
   override func mouseDown(with event:NSEvent) {
+    if let window, window.isVisible {
+      if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+      if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+    }
     let row=row(at:convert(event.locationInWindow,from:nil))
     if row>=0,beginMouseSelection?(row)==false {return}
+    let mods=event.modifierFlags.intersection([.command,.shift,.control,.option])
+    if row>=0,event.clickCount==1,mods==[.option],drillIntoFolder?(row)==true {return}
     super.mouseDown(with:event)
   }
   override func menu(for event:NSEvent) -> NSMenu? {
@@ -80,6 +89,14 @@ struct VirtualResultTable: NSViewRepresentable {
     table.menuForRow = {[weak coordinator=context.coordinator] row in coordinator?.menu(row:row)}
     table.beginMouseSelection = {[weak coordinator=context.coordinator] row in
       coordinator.map{$0.parent.m.beginMouseSelection($0.window.global(row))} ?? false
+    }
+    table.drillIntoFolder = {[weak coordinator=context.coordinator] row in
+      guard let coordinator else {return false}
+      let global=coordinator.window.global(row)
+      guard coordinator.parent.m.canInteractWithResults,let item=coordinator.parent.m.cachedResult(at:global) else {return false}
+      coordinator.parent.m.selectRows(IndexSet(integer:global),lead:global)
+      coordinator.parent.m.searchInFolder(item.path)
+      return true
     }
     table.setAccessibilityLabel("All search results")
     m.focusResultsField = { [weak table] in if let table {table.window?.makeFirstResponder(table)} }
@@ -241,7 +258,8 @@ struct VirtualResultTable: NSViewRepresentable {
         if model.resultCount > 0 { table.scrollRowToVisible(window.local(model.selected)) }
       }
       if model.resultFocused,!model.showOptions,!model.editingColumnFilter,!model.showActions,!model.showHelp,
-        let window=table.window,window.firstResponder !== table {window.makeFirstResponder(table)}
+        let window=table.window,window.firstResponder !== table,!(window.firstResponder is NSText),
+        (window.firstResponder == nil || window.firstResponder === window) {window.makeFirstResponder(table)}
       requestViewport(scroll,slide:false)
     }
     private func requestViewport(_ scroll:NSScrollView,slide:Bool=true) {
@@ -277,13 +295,37 @@ struct VirtualResultTable: NSViewRepresentable {
 
 @MainActor enum ResultIcons {
   private static let cache: NSCache<NSString, NSImage> = {
-    let cache = NSCache<NSString, NSImage>(); cache.countLimit = 512; cache.totalCostLimit = 2 * 1024 * 1024; return cache
+    let cache = NSCache<NSString, NSImage>(); cache.countLimit = 1024; cache.totalCostLimit = 4 * 1024 * 1024; return cache
   }()
-  static func icon(for path: String) -> NSImage {
+  private static let folderIcon: NSImage = {
+    let img = NSWorkspace.shared.icon(for: .folder)
+    img.size = NSSize(width: 32, height: 32)
+    return img
+  }()
+  private static let genericFileIcon: NSImage = {
+    let img = NSWorkspace.shared.icon(for: .data)
+    img.size = NSSize(width: 32, height: 32)
+    return img
+  }()
+  private static let bundleExtensions: Set<String> = ["app", "prefpane", "qlgenerator", "appex", "bundle", "framework"]
+  static func icon(for path: String, directory: Bool? = nil) -> NSImage {
+    let ext = (path as NSString).pathExtension.lowercased()
+    if directory == true && !bundleExtensions.contains(ext) { return folderIcon }
+    if !ext.isEmpty && !bundleExtensions.contains(ext) {
+      let typeKey = ("ext:" + ext) as NSString
+      if let cached = cache.object(forKey: typeKey) { return cached }
+      let img = NSWorkspace.shared.icon(for: UTType(filenameExtension: ext) ?? .data)
+      img.size = NSSize(width: 32, height: 32)
+      cache.setObject(img, forKey: typeKey, cost: 4096)
+      return img
+    }
+    if path.hasPrefix("/Volumes/") || path.hasPrefix("/net/") || path.contains("/Library/CloudStorage/") {
+      return bundleExtensions.contains(ext) ? NSWorkspace.shared.icon(for: .applicationBundle) : (directory == true ? folderIcon : genericFileIcon)
+    }
     if let value = cache.object(forKey: path as NSString) { return value }
-    let value = NSImage(size: NSSize(width: 32, height: 32))
-    value.lockFocus(); NSWorkspace.shared.icon(forFile: path).draw(in: NSRect(x: 0, y: 0, width: 32, height: 32)); value.unlockFocus()
-    cache.setObject(value, forKey: path as NSString, cost: 4096)
-    return value
+    let img = NSWorkspace.shared.icon(forFile: path)
+    img.size = NSSize(width: 32, height: 32)
+    cache.setObject(img, forKey: path as NSString, cost: 4096)
+    return img
   }
 }

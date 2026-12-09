@@ -102,7 +102,7 @@ final class Model: ObservableObject {
   private var resultBudget:Int {viewOptions.cacheMiB*1024*1024-queryViews.values.reduce(0){$0+$1.bytes}}
   private var startupFile:URL {FEDirs.support.appendingPathComponent("startup-view.json")}
   var resultCount: Int { totalMatches ?? items.count }
-  var canInteractWithResults:Bool {displayedQuery==viewKey && !searching && !indexing && resultCount>0}
+  var canInteractWithResults:Bool {displayedQuery==viewKey && (!searching || showingStartupCache || resultIsProvisional) && !(indexing && items.isEmpty) && resultCount>0}
   func cachedResult(at row: Int) -> FEItem? { resultCache.value(at: row) }
   @Published var recents: [FEItem] = []
   @Published var selected = 0 {didSet {if selectedRows.count<=1 {selectionDidChange?()}}}
@@ -337,7 +337,11 @@ final class Model: ObservableObject {
   private var foregroundFetch:Task<SearchReply,Error>?
   private var foregroundID=UUID()
   private var searchGeneration = 0
-  private var metaCache: [String: (at: Date, attrs: [FileAttributeKey: Any])] = [:]
+  static let homeDirectory = NSHomeDirectory()
+  private var metaCache: [String: (at: Date, attrs: [FileAttributeKey: Any]?)] = [:]
+  private var metaPending = Set<String>()
+  private var metaFlushScheduled = false
+  private static let metaQueue = DispatchQueue(label: "com.supersynergy.findeverything.meta", qos: .utility)
 
   // User habits live in a JSON file under Application Support — app data,
   // not a preference. Works regardless of how the binary was launched and
@@ -413,9 +417,9 @@ final class Model: ObservableObject {
     return true
   }
   /// Pinned items float above recents and are boosted over other results.
-  @Published private(set) var pinnedPaths: [String] = []
+  @Published private(set) var pinnedPaths: [String] = [] { didSet { pinnedSet = Set(pinnedPaths) } }
   private var pinsStamp:String?
-  var pinnedSet: Set<String> { Set(pinnedPaths) }
+  private(set) var pinnedSet: Set<String> = []
   @Published var lastMs = 0
   @Published var showHelp = false
 
@@ -517,12 +521,26 @@ final class Model: ObservableObject {
 
   func meta(for p: String) -> [FileAttributeKey: Any]? {
     if let m = metaCache[p], -m.at.timeIntervalSinceNow < 300 { return m.attrs }
-    let attrs = try? FileManager.default.attributesOfItem(atPath: p)
-    if let attrs {
-      if metaCache.count >= 1024 { metaCache.removeAll(keepingCapacity: true) }
-      metaCache[p] = (Date(), attrs)
+    guard !p.hasPrefix("/Volumes/"), !p.hasPrefix("/net/"), !p.contains("/Library/CloudStorage/"),
+          metaPending.count < 256, metaPending.insert(p).inserted else { return nil }
+    Self.metaQueue.async { [weak self] in
+      let attrs = try? FileManager.default.attributesOfItem(atPath: p)
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.metaPending.remove(p)
+        if self.metaCache.count >= 2048 { self.metaCache.removeAll(keepingCapacity: true) }
+        self.metaCache[p] = (Date(), attrs)
+        if !self.metaFlushScheduled {
+          self.metaFlushScheduled = true
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            guard let self else { return }
+            self.metaFlushScheduled = false
+            self.virtualRevision += 1
+          }
+        }
+      }
     }
-    return attrs
+    return nil
   }
 
   func bootstrap() {
@@ -541,6 +559,7 @@ final class Model: ObservableObject {
     let missing = ["fe"].filter { toolPath($0) == nil }
     if missing.isEmpty {
       setupNeeded = false
+      ensureSearchService?()
       ensureIndexIfNeeded()
     } else {
       setupNeeded = true
@@ -557,7 +576,9 @@ final class Model: ObservableObject {
           scope=FEScope(rawValue:"all")!;items=[];rebuild();return
         }
       }
-      if errorMessage == nil {onQueryChange(query)}
+      if errorMessage == nil {
+        onQueryChange(query, preserveSelection: showingStartupCache && displayedQuery == viewKey)
+      }
     }
   }
 
@@ -732,7 +753,8 @@ final class Model: ObservableObject {
           lastMs=Int(-t0.timeIntervalSinceNow*1000);searching=false;refreshing=true
           flushQuickAction()
           guard generation==searchGeneration else {return}
-          try await Task.sleep(nanoseconds:80_000_000)
+          let settleNs:UInt64=(1...2).contains(t.count) && !t.contains(":") ? 220_000_000 : 20_000_000
+          try await Task.sleep(nanoseconds:settleNs)
           try Task.checkCancellation()
           reply = try await fetchForQuery(t,index:scope.rawValue,offset:start,limit:requestedLimit,generation:generation)
           guard !Task.isCancelled, generation == searchGeneration else { return }
@@ -964,10 +986,10 @@ final class Model: ObservableObject {
       try Task.checkCancellation()
       let started=Date()
       do {
-        for _ in 0..<10 {
+        for _ in 0..<40 {
           if FileManager.default.fileExists(atPath: SearchSocket.path + ".json") {break}
           try Task.checkCancellation()
-          try await Task.sleep(nanoseconds:40_000_000)
+          try await Task.sleep(nanoseconds:10_000_000)
         }
         guard FileManager.default.fileExists(atPath: SearchSocket.path + ".json") else {throw Self.serviceStarting}
         return try await SearchSocket.search(effectiveQuery,index:index,offset:offset,limit:limit,generation:generation,interactive:interactive,preview:preview)
@@ -978,7 +1000,7 @@ final class Model: ObservableObject {
               Self.transientFailure(error) else {throw error}
         failure=error
       }
-      try await Task.sleep(nanoseconds:250_000_000)
+      try await Task.sleep(nanoseconds:25_000_000)
     }
     throw failure
   }
@@ -1679,7 +1701,7 @@ struct RowView: View {
   var label: Color { selected ? .white : palette.text }
   var secondary: Color { selected ? .white : palette.muted }
   var directory: Bool { item.indexedDirectory ?? ((meta?[.type] as? FileAttributeType) == .typeDirectory) }
-  var fullDirectory: String { (item.path as NSString).deletingLastPathComponent.replacingOccurrences(of:NSHomeDirectory(),with:"~") }
+  var fullDirectory: String { (item.path as NSString).deletingLastPathComponent.replacingOccurrences(of:Model.homeDirectory,with:"~") }
   var sizeValue: Double? {
     let sort = SearchQueryOptions.value("sort",in:m.query)
     if sort == "big" || sort == "small" { return item.indexedSize }
@@ -1694,7 +1716,7 @@ struct RowView: View {
   var body: some View {
     HStack(spacing: 10) {
       if m.display.showIcons {
-        Image(nsImage:ResultIcons.icon(for:item.path)).resizable()
+        Image(nsImage:ResultIcons.icon(for:item.path,directory:directory)).resizable()
           .frame(width:m.display.compact ? 16 : 24,height:m.display.compact ? 16 : 24)
       }
       VStack(alignment:.leading,spacing:3) {
@@ -1758,6 +1780,34 @@ struct ResultColumnsView: View {
         if m.display.showModified {heading(.modified).frame(width:72,alignment:.trailing)}
       }.font(.system(size:11,weight:.semibold)).padding(.horizontal,14).padding(.vertical,8)
       let active=ResultColumn.allCases.filter{!$0.filters(in:m.query).isEmpty}
+      let activeFolder=SearchQueryOptions.unquoted(SearchQueryOptions.value("in",in:m.query)).trimmingCharacters(in:.whitespacesAndNewlines)
+      if activeFolder.hasPrefix("/") || activeFolder.hasPrefix("~") {
+        let normalized=(activeFolder as NSString).expandingTildeInPath.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
+        let parts=normalized.isEmpty ? [] : normalized.split(separator:"/").map(String.init)
+        HStack(spacing:6) {
+          Image(systemName:"folder.fill").font(.system(size:11)).foregroundStyle(palette.selection)
+          ScrollView(.horizontal,showsIndicators:false) {
+            HStack(spacing:4) {
+              Button("/") {m.query=SearchQueryOptions.restricting(m.query,to:"/");m.onQueryChange(m.query)}
+                .buttonStyle(.plain).font(.system(size:11,weight:.semibold))
+              ForEach(Array(parts.enumerated()),id:\.offset) {idx,part in
+                Image(systemName:"chevron.right").font(.system(size:8,weight:.bold)).foregroundStyle(palette.muted)
+                let target="/"+parts.prefix(idx+1).joined(separator:"/")
+                Button(part) {m.query=SearchQueryOptions.restricting(m.query,to:target);m.onQueryChange(m.query)}
+                  .buttonStyle(.plain)
+                  .font(.system(size:11,weight:idx==parts.count-1 ? .semibold : .regular))
+              }
+            }
+          }
+          if parts.count > 1 {
+            let parent="/"+parts.dropLast().joined(separator:"/")
+            Button {m.query=SearchQueryOptions.restricting(m.query,to:parent);m.onQueryChange(m.query)} label:{Image(systemName:"arrow.up.left").font(.system(size:10,weight:.semibold))}
+              .buttonStyle(.plain).help("Step up to parent folder").accessibilityLabel("Parent folder")
+          }
+          Button {m.query=ResultColumn.path.clearing(in:m.query);m.onQueryChange(m.query)} label:{Image(systemName:"xmark.circle.fill").font(.system(size:11))}
+            .buttonStyle(.plain).help("Exit folder filter").accessibilityLabel("Exit folder filter")
+        }.padding(.horizontal,14).padding(.bottom,6)
+      }
       if !active.isEmpty || SearchQueryOptions.value("favorites",in:m.query)=="true" {
         HStack(spacing:8) {
           ScrollView(.horizontal,showsIndicators:false) {
@@ -1899,29 +1949,33 @@ struct SearchView: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
-        Image(systemName: "magnifyingglass").foregroundStyle(palette.muted)
-        SearchInput(color:palette.text).frame(height:19)
-          .accessibilityLabel("Search files and folders")
-          .padding(.trailing, m.query.isEmpty ? 0 : 14)
-          .overlay(alignment:.leading) {
-            if m.query.isEmpty { Text("Search files and folders…").font(.system(size:15)).foregroundStyle(palette.muted).allowsHitTesting(false).accessibilityHidden(true) }
-          }
-          // Cancel button like NSSearchField: one click clears, Esc and ⌘Z
-          // stay equivalent.
-          .overlay(alignment:.trailing) {
-            if !m.query.isEmpty {
-              Button {m.clearQuery()} label: {
-                Image(systemName:"xmark.circle.fill")
-                  .font(.system(size:12,weight:.semibold))
-                  .foregroundStyle(palette.muted)
-                  .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-              .help("Clear search · Esc · ⌘⌫")
-              .accessibilityLabel("Clear search")
+        HStack(spacing: 6) {
+          Image(systemName: "magnifyingglass").foregroundStyle(palette.muted)
+          SearchInput(color:palette.text).frame(height:19)
+            .accessibilityLabel("Search files and folders")
+            .padding(.trailing, m.query.isEmpty ? 0 : 14)
+            .overlay(alignment:.leading) {
+              if m.query.isEmpty { Text("Search files and folders…").font(.system(size:15)).foregroundStyle(palette.muted).allowsHitTesting(false).accessibilityHidden(true) }
             }
-          }
-          .padding(7).background(palette.paper).cornerRadius(5)
+            // Cancel button like NSSearchField: one click clears, Esc and ⌘Z
+            // stay equivalent.
+            .overlay(alignment:.trailing) {
+              if !m.query.isEmpty {
+                Button {m.clearQuery()} label: {
+                  Image(systemName:"xmark.circle.fill")
+                    .font(.system(size:12,weight:.semibold))
+                    .foregroundStyle(palette.muted)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Clear search · Esc · ⌘⌫")
+                .accessibilityLabel("Clear search")
+              }
+            }
+        }
+          .padding(.horizontal,9).padding(.vertical,7).background(palette.paper).cornerRadius(5)
+          .contentShape(Rectangle())
+          .onTapGesture { m.focusSearch() }
           .overlay(RoundedRectangle(cornerRadius:5).stroke(m.inputFocus == .search ? palette.selection : palette.border,lineWidth:1))
           .onChange(of: m.query) { m.onQueryChange($0) }
           .onAppear { m.focusSearch() }
@@ -1931,6 +1985,10 @@ struct SearchView: View {
           ) { note in
             guard let window=note.object as? NSWindow,window === AppDelegate.shared?.panel,
               !m.showOptions,!m.showStorageInspector,m.columnFilter == nil else {return}
+            if window.firstResponder is NSText {return}
+            if let view=window.firstResponder as? NSView, view !== window.contentView {
+              if view is NSTableView {if !m.resultFocused {m.inputFocus = .results};return}
+            }
             if m.resultFocused {m.focusResults()} else {m.focusSearch()}
           }
         Picker("", selection: $m.scope) {
@@ -2060,6 +2118,10 @@ struct SearchView: View {
           Label("Dates may be incomplete",systemImage:"clock.badge.exclamationmark")
             .font(.system(size:10)).foregroundStyle(palette.muted)
             .help(m.searchNote)
+        }
+        if m.currentItem != nil {
+          Button {m.performSelected(.folder)} label:{Image(systemName:"folder.badge.gearshape").frame(width:16,height:16)}
+            .buttonStyle(.plain).help("Search in selected folder · ⌥-Click row · ⌘⌥F").accessibilityLabel("Search in selected folder")
         }
         Button {m.refreshResults()} label:{Image(systemName:"arrow.clockwise").frame(width:16,height:16)}
           .buttonStyle(.plain).help("Refresh results · ⌘R").accessibilityLabel("Refresh results")
@@ -2243,6 +2305,13 @@ struct HelpView: View {
 final class KeyPanel: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
+  override func sendEvent(_ event: NSEvent) {
+    if isVisible, event.type == .leftMouseDown || event.type == .rightMouseDown {
+      if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+      if !isKeyWindow { makeKey() }
+    }
+    super.sendEvent(event)
+  }
 }
 
 @MainActor
@@ -2631,7 +2700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: fe)
-    process.arguments = ["serve", "--socket", SearchSocket.path, "--parent"] + (model.autoUpdate ? ["--live"] : ["--idle-seconds", "60"])
+    process.arguments = ["serve", "--socket", SearchSocket.path, "--parent"] + (model.autoUpdate ? ["--live"] : ["--idle-seconds", "1800"])
     process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
     do { try process.run(); serviceProcess = process }
     catch { model.errorMessage = "Search service could not start: \(error.localizedDescription)" }
@@ -2646,15 +2715,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   func applyWindowMode() {
     guard let panel else { return }
+    panel.becomesKeyOnlyIfNeeded = false
     if model.windowMode {
       panel.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
       panel.titleVisibility = .visible; panel.titlebarAppearsTransparent = false
+      panel.isMovableByWindowBackground = false
       panel.isFloatingPanel = false; panel.level = .normal; panel.hidesOnDeactivate = false
       panel.collectionBehavior = [.managed, .fullScreenAuxiliary]
       panel.setContentSize(NSSize(width: 960, height: 620)); panel.center()
     } else {
       panel.styleMask = [.nonactivatingPanel, .titled, .fullSizeContentView]
       panel.titleVisibility = .hidden; panel.titlebarAppearsTransparent = true
+      panel.isMovableByWindowBackground = true
       panel.isFloatingPanel = true; panel.level = .floating
       panel.hidesOnDeactivate = ProcessInfo.processInfo.environment["FE_KEEP_VISIBLE"] != "1"
       panel.collectionBehavior = [.moveToActiveSpace]

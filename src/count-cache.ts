@@ -15,7 +15,7 @@ function open(index:string,write=false):Database|undefined{
   const stat=fs.lstatSync(file);
   if(!stat.isFile()||stat.isSymbolicLink()||stat.mode&0o077||process.getuid&&stat.uid!==process.getuid())return;
   const db=new Database(file,{readonly:!write});
-  try{db.exec('PRAGMA busy_timeout=50; PRAGMA cache_size=-256;');if(write)db.exec('PRAGMA journal_mode=PERSIST; PRAGMA journal_size_limit=1048576; PRAGMA max_page_count=512; CREATE TABLE IF NOT EXISTS counts(key TEXT PRIMARY KEY,body TEXT NOT NULL,at INTEGER NOT NULL);');return db;}
+  try{db.exec('PRAGMA busy_timeout=50; PRAGMA cache_size=-256;');if(write)db.exec('PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF; PRAGMA max_page_count=512; CREATE TABLE IF NOT EXISTS counts(key TEXT PRIMARY KEY,body TEXT NOT NULL,at INTEGER NOT NULL);');return db;}
   catch{db.close();return;}
 }
 /** Disposable exact counts, keyed by the physical and logical snapshot; no paths stored. */
@@ -26,6 +26,12 @@ export function readExactCounts(index:string,key:string):ExactCounts|undefined{
 }
 export function writeExactCounts(index:string,key:string,value:ExactCounts):void{
   if(!valid(value))return;let db:Database|undefined;
-  try{db=open(index,true);if(!db)return;db.transaction(()=>{db!.query('INSERT OR REPLACE INTO counts VALUES (?,?,?)').run(key,JSON.stringify(value),Date.now());db!.exec('DELETE FROM counts WHERE key NOT IN (SELECT key FROM counts ORDER BY at DESC,key LIMIT 128)');})();}
+  try{
+    const body=JSON.stringify(value);
+    db=open(index,true);if(!db)return;
+    const existing=db.query('SELECT body FROM counts WHERE key=?').get(key) as {body:string}|null;
+    if(existing?.body===body)return;
+    db.transaction(()=>{db!.query('INSERT OR REPLACE INTO counts VALUES (?,?,?)').run(key,body,Date.now());db!.exec('DELETE FROM counts WHERE key NOT IN (SELECT key FROM counts ORDER BY at DESC,key LIMIT 128)');})();
+  }
   catch{}finally{db?.close();}
 }

@@ -8,7 +8,7 @@ import { acquireLock, validateName } from './catalog';
 import { INDEX_DIR, INDEX_FREE_RESERVE_BYTES, indexPathFor, ParsedQuery } from './engine';
 import { baseStamp, deltaFor, livePath, hasMergedChanges, journalChanges, liveRevisionFor } from './delta';
 import {omissionRules,omitted,NOISE_NAMES,NOISE_SUFFIXES} from './file-filters';
-import {relevanceOrder,relevanceScore} from './search-ranking';
+import {contentBucketSql,preferApplications,relevanceOrder,relevanceScore} from './search-ranking';
 import {preparedFileStamp} from './search-cache';
 import {countCacheKey,readExactCounts,writeExactCounts} from './count-cache';
 import {nameText,namesOnly,queryMatcher,smartCase,unionTextConstraint,wordMatch} from './query-match';
@@ -22,7 +22,7 @@ export function searchByteBudget(freeBytes:number,currentBytes=0):number {
 }
 const FULL="d.path || f.name || CASE WHEN f.slash=1 THEN '/' ELSE '' END";
 type RowSet={table:string;count:number};
-const connections=new Map<string,{db:Database;stamp:string;inode:number;revision:string;observedRevision:string;propertiesRevision:string;fileStamp:string;directoryCounts:Map<string,number>;counts:Map<string,{total:number;known:number;matched:number;properties?:boolean}>;sets:Map<string,RowSet|null>;seeds:Map<string,boolean>;sequence:number;directories:number;rows:number}>();
+const connections=new Map<string,{db:Database;stamp:string;inode:number;revision:string;observedRevision:string;propertiesRevision:string;fileStamp:string;directoryCounts:Map<string,number>;counts:Map<string,{total:number;known:number;matched:number;properties?:boolean}>;sets:Map<string,RowSet|null>;seeds:Map<string,boolean>;apps:{id:number;nameKey:string}[]|undefined;sequence:number;directories:number;rows:number}>();
 let propertyConnection:{index:string;stamp:string;db:Database}|undefined;
 const getMeta=(db:Database,key:string)=>db.query('SELECT value FROM meta WHERE key=?').get(key)?.value;
 const directChanges=(db:Database):number=>db.query('SELECT changes() AS n').get().n;
@@ -31,7 +31,7 @@ function tune(db:Database) {db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size
 // Readers keep the whole accelerator reachable through one mapping instead of
 // copying every trigram page through read(2); the page cache grows to 64 MiB so
 // repeated keystrokes stop re-reading the same B-tree and FTS pages.
-function tuneReader(db:Database) {db.function('fe_word',{deterministic:true},(s:string,t:string,c:number)=>Number(wordMatch(s,t,!!c)));db.function('fe_nfc',{deterministic:true},(s:string)=>s.normalize('NFC'));db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY; PRAGMA threads=1; PRAGMA mmap_size=16777216;');}
+function tuneReader(db:Database) {db.function('fe_word',{deterministic:true},(s:string,t:string,c:number)=>Number(wordMatch(s,t,!!c)));db.function('fe_nfc',{deterministic:true},(s:string)=>s.normalize('NFC'));db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size=-32768; PRAGMA temp_store=MEMORY; PRAGMA threads=2;');}
 function closeCached(index:string) {const c=connections.get(index);if(c){c.db.close();connections.delete(index);}}
 function closeProperties(index:string){if(propertyConnection?.index===index){propertyConnection.db.close();propertyConnection=undefined;}}
 function openProperties(index:string):Database|undefined {
@@ -61,7 +61,7 @@ function openReady(index:string,normalized=false):Database|undefined {
     if(!(normalized?[VERSION]:['2',VERSION]).includes(getMeta(db,'version'))||getMeta(db,'source')!==baseStamp(index)||getMeta(db,'ready')!=='1'){db.close();return;}
     while(connections.size>=3)closeCached(connections.keys().next().value!);
     const stored=getMeta(db,'indexedRows'),valid=getMeta(db,'rowCountVersion')==='1'&&/^\d+$/.test(stored??'')&&Number.isSafeInteger(Number(stored));
-    const context={db,stamp,inode:s.ino,revision:'',observedRevision:'',propertiesRevision:'',fileStamp:'',directoryCounts:new Map<string,number>(),counts:new Map<string,{total:number;known:number;matched:number;properties?:boolean}>(),sets:new Map<string,RowSet|null>(),seeds:new Map<string,boolean>(),sequence:0,directories:-1,rows:valid?Number(stored):db.query('SELECT count(*) AS n FROM files').get().n};
+    const context={db,stamp,inode:s.ino,revision:'',observedRevision:'',propertiesRevision:'',fileStamp:'',directoryCounts:new Map<string,number>(),counts:new Map<string,{total:number;known:number;matched:number;properties?:boolean}>(),sets:new Map<string,RowSet|null>(),seeds:new Map<string,boolean>(),apps:undefined as {id:number;nameKey:string}[]|undefined,sequence:0,directories:-1,rows:valid?Number(stored):db.query('SELECT count(*) AS n FROM files').get().n};
     connections.set(index,context);return db;
   } catch(e){db.close();throw e;}
 }
@@ -400,7 +400,7 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
   const seed=(table:'names_fts'|'directories_fts',quoted:string)=>{
     const key=table+quoted;let use=context.seeds.get(key);
     const cap=Math.min(100000,Math.max(10000,Math.floor(context.rows/100)));
-    if(use===undefined){use=db.query(`SELECT count(*) AS n FROM (SELECT rowid FROM ${table} WHERE ${table} MATCH ? LIMIT ?)`).get(quoted,cap+1).n<=cap;if(context.seeds.size>=64)context.seeds.delete(context.seeds.keys().next().value!);context.seeds.set(key,use!);}
+    if(use===undefined){use=db.query(`SELECT count(*) AS n FROM (SELECT rowid FROM ${table} WHERE ${table} MATCH ? LIMIT ?)`).get(quoted,cap+1).n<=cap;if(context.seeds.size>=256)context.seeds.delete(context.seeds.keys().next().value!);context.seeds.set(key,use!);}
     return use;
   };
   if(pq.favorites){
@@ -423,12 +423,12 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
     args.push(...NOISE_NAMES,...NOISE_SUFFIXES.map(s=>'*'+s.toLowerCase()));
   }
   if(pq.omit?.includes('hidden'))exclusions.push("(f.nameKey GLOB '.*' OR f.parent IN (SELECT id FROM directories WHERE pathKey GLOB '*/.*'))");
-  const literal=(text:string,exact=pq.matchCase??smartCase(text)):string=>{
+  const literal=(text:string,exact=pq.matchCase??smartCase(text),alreadySeeded=false):string=>{
     const folded=text.toLowerCase(),unicode=/[^\x00-\x7f]/.test(text),normalize=exact&&unicode,legacyUnicode=legacy&&unicode,field=exact?(normalize?'fe_nfc(d.path || f.name)':'d.path || f.name'):(legacyUnicode?'fe_nfc(d.pathKey || f.nameKey)':'d.pathKey || f.nameKey');
     if(nameText(pq,text)){
       const name=exact?(normalize?'fe_nfc(f.name)':'f.name'):(legacyUnicode?'fe_nfc(f.nameKey)':'f.nameKey');
       const quoted='"'+folded.replace(/"/g,'""')+'"';
-      const useFts=!legacyUnicode&&[...folded].length>=3&&seed('names_fts',quoted);
+      const useFts=!alreadySeeded&&!legacyUnicode&&[...folded].length>=3&&seed('names_fts',quoted);
       if(useFts)args.push(quoted);
       args.push(exact?text:folded);
       return (useFts?'f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND ':'')+`instr(${name},?)>0`;
@@ -449,7 +449,7 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
       if(directories===undefined){
         if(!directoryFts&&!exact){const r=db.query(`SELECT count(*) AS total,coalesce(sum(instr(${parentField},?)>0),0) AS n FROM directories INDEXED BY directory_names`).get(needle);directories=r.n;context.directories=r.total;}
         else directories=db.query(`SELECT count(*) AS n FROM (${directorySql})`).get(...directoryArgs).n;
-        if(context.directoryCounts.size>=64)context.directoryCounts.delete(context.directoryCounts.keys().next().value!);context.directoryCounts.set(cacheKey,directories!);
+        if(context.directoryCounts.size>=256)context.directoryCounts.delete(context.directoryCounts.keys().next().value!);context.directoryCounts.set(cacheKey,directories!);
       }
       const single=pq.fuzzy.length===1&&termGroups(pq)[0].length===1&&!pq.constraints.length&&pq.favorites===undefined&&!pq.omit?.includes('noise');
       if(directories===context.directories&&directories>0){if(single)baseTotal=context.rows;return '1';}
@@ -478,8 +478,13 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
     return (pre?pre+' AND ':'')+`instr(${field},?)>0`;
   };
   const word=(text:string,field:string,exact:boolean)=>{args.push(text,Number(exact));return `fe_word(${field},?,?)=1`;};
-  const union=!!pq.contentCandidates?.length,termStart=parts.length;
-  for(const group of termGroups(pq))parts.push('('+group.map(t=>{let test=literal(t);if(pq.wholeWord)test+=' AND '+word(t,nameText(pq,t)?'f.name':FULL,pq.matchCase??smartCase(t));return '('+test+')';}).join(' OR ')+')');
+  const union=!!pq.contentCandidates?.length,termStart=parts.length,groups=termGroups(pq);
+  const nameGroups=groups.filter(group=>group.length>0&&group.length<=8&&group.every(t=>nameText(pq,t)&&
+    [...t.toLowerCase()].length>=3&&!(legacy&&/[^\x00-\x7f]/.test(t)))).slice(0,8);
+  const nameSeed=nameGroups.length>1?nameGroups.map(group=>'('+group.map(t=>'"'+t.toLowerCase().replace(/"/g,'""')+'"').join(' OR ')+')').join(' AND '):undefined;
+  const seededNames=!!nameSeed&&seed('names_fts',nameSeed);
+  if(seededNames){parts.push('f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?)');args.push(nameSeed);}
+  for(const group of groups)parts.push('('+group.map(t=>{let test=literal(t,undefined,seededNames);if(pq.wholeWord)test+=' AND '+word(t,nameText(pq,t)?'f.name':FULL,pq.matchCase??smartCase(t));return '('+test+')';}).join(' OR ')+')');
   const addConstraint=(c:ParsedQuery['constraints'][number])=>{
     if(c.suffixes){const seeded=parts.some(p=>p.includes('names_fts')||p.includes('directories_fts'));const suffixes=c.suffixes.map(s=>{let pre='';const quoted='"'+s.replace(/"/g,'""')+'"';if(!seeded&&[...s].length>=3&&seed('names_fts',quoted)){args.push(quoted);pre='f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND ';}args.push('*'+s);return '('+pre+'f.nameKey GLOB ?)';});parts.push('('+suffixes.join(' OR ')+')');}
     else if(c.literal!==undefined){
@@ -582,7 +587,7 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
     context.rows=getMeta(db,'rowCountVersion')==='1'&&/^\d+$/.test(stored??'')?Number(stored):db.query('SELECT count(*) AS n FROM files').get().n;
     context.directories=-1;
     for(const set of context.sets.values())if(set)db.exec('DROP TABLE temp.'+set.table);
-    context.directoryCounts.clear();context.counts.clear();context.sets.clear();context.seeds.clear();context.revision=revision;
+    context.directoryCounts.clear();context.counts.clear();context.sets.clear();context.seeds.clear();context.apps=undefined;context.revision=revision;
   } else if(context.propertiesRevision!==propertiesRevision){
     for(const [key,value] of context.counts)if(value.properties)context.counts.delete(key);
   }
@@ -619,14 +624,15 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   // Small scopes count cheaply; avoid disk writes on their interactive path.
   const durableKey=context.rows>=100000&&!pq.contentCandidates?.length?countCacheKey([s.dev,context.inode,s.mtimeMs,s.size,source,liveRevision,propertiesRevision],
     [pq.fuzzy,pq.constraints,pq.matchCase,pq.wholeWord,pq.omit,pq.favorites,pq.sizeFilter,pq.dmFilter,usesSize,usesDate,timeBucket,...(namesOnly(pq)?['names']:[])]):undefined;
-  if(!coverage&&!preview&&durableKey){coverage=readExactCounts(index,durableKey);if(coverage){if(context.counts.size>=64)context.counts.delete(context.counts.keys().next().value!);context.counts.set(countKey,coverage);}}
+  if(!coverage&&!preview&&durableKey){coverage=readExactCounts(index,durableKey);if(coverage){if(context.counts.size>=512)context.counts.delete(context.counts.keys().next().value!);context.counts.set(countKey,coverage);}}
   if(!coverage&&!preview){
     const value={total:total(),known:0};
-    const knownFrom=value.total>10000?countFrom.replace(' FROM files f',` FROM files f INDEXED BY ${usesSize?'file_size':'file_modified'}`):countFrom;
+    const broadCount=value.total>Math.max(10000,Math.floor(context.rows/20))&&!/names_fts|directories_fts/.test(countFrom);
+    const knownFrom=broadCount?countFrom.replace(' FROM files f',` FROM files f INDEXED BY ${usesSize?'file_size':'file_modified'}`):countFrom;
     value.known=known==='1'?value.total:db.query(`SELECT count(*) AS n${knownFrom} AND ${known}`).get(...plan.args).n;
     coverage={...value,matched:filters.length?db.query('SELECT count(*) AS n'+filtered).get(...args).n:value.total,properties:usesSize||usesDate};
     if(durableKey)writeExactCounts(index,durableKey,coverage);
-    if(context.counts.size>=64)context.counts.delete(context.counts.keys().next().value!);
+    if(context.counts.size>=512)context.counts.delete(context.counts.keys().next().value!);
     context.counts.set(countKey,coverage!);
   }
   const matched=coverage?.matched??context.rows;
@@ -653,7 +659,30 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   let prefixRows:any[]|undefined;
   if(prefix){
     const upper=prefix.slice(0,-1)+String.fromCharCode(prefix.charCodeAt(prefix.length-1)+1);
-    const ids=db.query(`SELECT f.id FROM files f INDEXED BY file_names WHERE f.nameKey>=? AND f.nameKey<? ORDER BY ${order} LIMIT ? OFFSET ?`).all(prefix,upper,...ranking!.args,pageLimit,pageOffset);
+    const needed=pageOffset+pageLimit;
+    const legacy=getMeta(db,'version')==='2';
+    let ids:{id:number}[];
+    if(!legacy&&selections.length===0&&needed>0&&needed<=2000&&db.query('SELECT count(*) AS n FROM (SELECT 1 FROM files f INDEXED BY file_names WHERE f.nameKey>=? AND f.nameKey<? LIMIT 4097)').get(prefix,upper).n>4096){
+      const head=db.query(`SELECT f.id,(${ranking!.sql}) AS _score,f.nameKey FROM files f INDEXED BY file_names WHERE f.nameKey=? OR (f.nameKey>=? AND f.nameKey<? AND instr(substr(f.nameKey,?),'.')=0) ORDER BY _score,f.nameKey,f.id`).all(...ranking!.args,prefix,prefix+'.',prefix+'/',prefix.length+2) as {id:number}[];
+      const collected=head.map(r=>r.id),seen=new Set(collected);
+      if(preferApplications(pq)&&collected.length<needed){
+        if(!context.apps)context.apps=db.query("SELECT f.id,f.nameKey FROM files f WHERE f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND substr(f.nameKey,-4)='.app' ORDER BY f.nameKey,f.id").all('".app"') as {id:number;nameKey:string}[];
+        for(const r of context.apps){
+          if(r.nameKey<prefix)continue;
+          if(r.nameKey>=upper)break;
+          if(!seen.has(r.id)){seen.add(r.id);collected.push(r.id);if(collected.length>=needed)break;}
+        }
+      }
+      const contentSql=contentBucketSql(pq);
+      for(const b of (preferApplications(pq)?[0,4,5,8,10]:[0,2,4,5,8,10])){
+        if(collected.length>=needed)break;
+        const part=db.query(`SELECT f.id FROM files f INDEXED BY file_names WHERE f.nameKey>=? AND f.nameKey<? AND (${contentSql})=? ORDER BY f.nameKey,f.id LIMIT ?`).all(prefix,upper,b,needed-collected.length+head.length) as {id:number}[];
+        for(const r of part)if(!seen.has(r.id)){seen.add(r.id);collected.push(r.id);if(collected.length>=needed)break;}
+      }
+      ids=collected.slice(pageOffset,needed).map(id=>({id}));
+    } else {
+      ids=db.query(`SELECT f.id FROM files f INDEXED BY file_names WHERE f.nameKey>=? AND f.nameKey<? ORDER BY ${order} LIMIT ? OFFSET ?`).all(prefix,upper,...ranking!.args,pageLimit,pageOffset);
+    }
     if((preview&&ids.length>0)||ids.length===pageLimit){
       const fetch=db.query(`SELECT ${FULL} AS path,f.size,f.mtime,f.dir FROM files f JOIN directories d ON d.id=f.parent WHERE f.id=?`);
       prefixRows=ids.map(r=>fetch.get(r.id));
@@ -664,23 +693,45 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
     // Empty smart views can stop on the covering name index as soon as a
     // human-content bucket fills the page. No whole-index relevance sort.
     rows=[];let skip=pageOffset;
-    const rankedFrom=filtered.replace(' FROM files f JOIN directories d ON d.id=f.parent',' FROM files f INDEXED BY file_names CROSS JOIN directories d ON d.id=f.parent')+` AND ${ranking.sql}=?`;
-    for(const score of [0,10,20,25,40,50]){
-      const parameters=[...args,...ranking.args,score];
-      if(skip){
-        const key='rank:'+countKey+':'+score;let count=context.counts.get(key)?.matched;
-        if(count===undefined){
-          // Only decide whether this bucket contains the requested offset.
-          // Counting every file stalls speculative page two on full-disk indexes.
-          count=db.query('SELECT count(*) AS n FROM (SELECT 1'+rankedFrom+' LIMIT ?)').get(...parameters,skip+1).n;
-          // Reaching the limit gives a lower bound, never an exact bucket size.
-          if(count<=skip){if(context.counts.size>=32)context.counts.delete(context.counts.keys().next().value!);context.counts.set(key,{total:count,known:count,matched:count});}
+    if(!needsDirectories){
+      const filesRanked=filtered.replace(' FROM files f JOIN directories d ON d.id=f.parent',' FROM files f INDEXED BY file_names')+` AND ${ranking.sql}=?`;
+      const ids:number[]=[];
+      for(const score of [0,10,20,25,40,50]){
+        const parameters=[...args,...ranking.args,score];
+        if(skip){
+          const key='rank:'+countKey+':'+score;let count=context.counts.get(key)?.matched;
+          if(count===undefined){
+            count=db.query('SELECT count(*) AS n FROM (SELECT 1'+filesRanked+' LIMIT ?)').get(...parameters,skip+1).n;
+            if(count<=skip){if(context.counts.size>=512)context.counts.delete(context.counts.keys().next().value!);context.counts.set(key,{total:count,known:count,matched:count});}
+          }
+          if(skip>=count){skip-=count;continue;}
         }
-        if(skip>=count){skip-=count;continue;}
+        ids.push(...(db.query(`SELECT f.id${filesRanked} ORDER BY f.nameKey,f.id LIMIT ? OFFSET ?`).all(...parameters,pageLimit-ids.length,skip) as {id:number}[]).map(r=>r.id));
+        skip=0;if(ids.length>=pageLimit)break;
       }
-      rows.push(...db.query(`SELECT ${FULL} AS path,f.size,f.mtime,f.dir${rankedFrom} ORDER BY f.nameKey,f.id LIMIT ? OFFSET ?`).all(...parameters,pageLimit-rows.length,skip));
-      skip=0;if(rows.length>=pageLimit)break;
+      const fetch=db.query(`SELECT ${FULL} AS path,f.size,f.mtime,f.dir FROM files f JOIN directories d ON d.id=f.parent WHERE f.id=?`);
+      rows=ids.map(id=>fetch.get(id));
+    } else {
+      const rankedFrom=filtered.replace(' FROM files f JOIN directories d ON d.id=f.parent',' FROM files f INDEXED BY file_names CROSS JOIN directories d ON d.id=f.parent')+` AND ${ranking.sql}=?`;
+      for(const score of [0,10,20,25,40,50]){
+        const parameters=[...args,...ranking.args,score];
+        if(skip){
+          const key='rank:'+countKey+':'+score;let count=context.counts.get(key)?.matched;
+          if(count===undefined){
+            count=db.query('SELECT count(*) AS n FROM (SELECT 1'+rankedFrom+' LIMIT ?)').get(...parameters,skip+1).n;
+            if(count<=skip){if(context.counts.size>=512)context.counts.delete(context.counts.keys().next().value!);context.counts.set(key,{total:count,known:count,matched:count});}
+          }
+          if(skip>=count){skip-=count;continue;}
+        }
+        rows.push(...db.query(`SELECT ${FULL} AS path,f.size,f.mtime,f.dir${rankedFrom} ORDER BY f.nameKey,f.id LIMIT ? OFFSET ?`).all(...parameters,pageLimit-rows.length,skip));
+        skip=0;if(rows.length>=pageLimit)break;
+      }
     }
+  }
+  else if(ranking&&!needsDirectories){
+    const filesOnly=filtered.replace(/ CROSS JOIN directories d ON d\.id=f\.parent| JOIN directories d ON d\.id=f\.parent/,'');
+    const page=`SELECT f.id,(${ranking.sql}) AS _rank${filesOnly} ORDER BY _rank,f.nameKey,f.id LIMIT ? OFFSET ?`;
+    rows=db.query(`SELECT ${FULL} AS path,f.size,f.mtime,f.dir FROM (${page}) page JOIN files f ON f.id=page.id JOIN directories d ON d.id=f.parent ORDER BY page._rank,f.nameKey,f.id`).all(...ranking.args,...args,pageLimit,pageOffset);
   }
   else if(ranking){rows=db.query(`SELECT ${FULL} AS path,f.size,f.mtime,f.dir${filtered} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args,...ranking.args,pageLimit,pageOffset);}
   else if(!needsDirectories&&!pathOrder) {

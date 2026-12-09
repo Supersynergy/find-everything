@@ -25,6 +25,7 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
     focusResults();return true
   }
   var lastAction=""
+  var lastFolder=""
   private let fixtures=[FEItem(path:"/tmp/fe-test-a.mp3"),FEItem(path:"/tmp/fe-test-b.mp3"),FEItem(path:"/tmp/fe-test-c.mp3")]
   func cachedResult(at row:Int)->FEItem? {fixtures.indices.contains(row) ? fixtures[row] : nil}
   var viewport=0..<0
@@ -37,7 +38,7 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
   func revealSelection() {lastAction="reveal"}
   func copySelectionPaths() {lastAction="paths"}
   func filterSelectionTypes() {lastAction="types"}
-  func searchInFolder(_ path:String) {}
+  func searchInFolder(_ path:String) {lastFolder=path}
   func openTerminal(_ path:String) {}
   func copyName(_ path:String) {}
   func copyFile(_ path:String) {}
@@ -69,10 +70,17 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
     let rowPoint=NSPoint(x:20,y:table.rect(ofRow:1).midY)
     guard let hit=table.hitTest(table.convert(rowPoint,to:table.superview)) else {fatalError("Table does not receive row hit tests")}
     precondition(hit === table || hit.isDescendant(of:table),"A result hit must remain in the table")
+    precondition(table.acceptsFirstMouse(for:nil),"Result table must accept first-mouse clicks from an inactive window")
     let down=mouseEvent(.leftMouseDown,table:table,window:window,row:0,flags:[])
     app.postEvent(mouseEvent(.leftMouseUp,table:table,window:window,row:0,flags:[]),atStart:false)
     table.mouseDown(with:down)
     precondition(model.focusCount==1,"Clicking an already selected row must focus the results")
+    let optClick=mouseEvent(.leftMouseDown,table:table,window:window,row:1,flags:[.option])
+    table.mouseDown(with:optClick)
+    precondition(model.focusCount==2 && model.lastFolder=="/tmp/fe-test-b.mp3" && model.selectedRows==IndexSet(integer:1),"Option-clicking a row must drill directly into its folder")
+    model.focusCount=1
+    precondition(ResultIcons.icon(for:"/Volumes/Offline/a.pdf") === ResultIcons.icon(for:"/Library/CloudStorage/Box/b.pdf"),"Extension icons must share one cached instance without disk I/O")
+    precondition(ResultIcons.icon(for:"/Volumes/Offline/dirA",directory:true) === ResultIcons.icon(for:"/Volumes/Offline/dirB",directory:true),"Folder icons must share one cached instance")
     table.selectRowIndexes(IndexSet(integer:1),byExtendingSelection:false)
     precondition(model.selectedRows==IndexSet(integer:1),"Table selection must reach the model")
     table.selectRowIndexes(IndexSet(integer:2),byExtendingSelection:true)
