@@ -3,7 +3,12 @@
   "name": "find-everything",
   "version": "0.3.54",
   "title": "Find Everything",
-  "description": "Instant Spotlight-free file search: persistent fd index, rg filter, fzf ranking. Finds more than Spotlight ever did.",
+  "description": "Fast, local-first native macOS file search (18M+ files) with smart incremental indexing, reversible de-indexing, Storage Inspector, CLI & MCP. Made by SuperSynergy.",
+  "homepage": "https://github.com/Supersynergy/find-everything",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Supersynergy/find-everything.git"
+  },
   "icon": "icon.png",
   "author": "supersynergy",
   "license": "MIT",

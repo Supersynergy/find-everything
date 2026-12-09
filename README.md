@@ -6,7 +6,11 @@
 
 # Find Everything
 
-**Find the file. Keep your flow.** · *Made by [SuperSynergy](https://github.com/Supersynergy)*
+<p>
+  <a href="https://github.com/Supersynergy"><img src="https://raw.githubusercontent.com/Supersynergy/Supersynergy/main/assets/supersynergy-logo.png" alt="Made by SuperSynergy" height="32"></a>
+</p>
+
+**Find the file. Keep your flow.** · Made by **[SuperSynergy](https://github.com/Supersynergy)** ([GitHub Profile](https://github.com/Supersynergy) · [Repository](https://github.com/Supersynergy/find-everything))
 
 Local-first file search for macOS. Find a filename across folders, combine precise filters, preview the result and get back to work. Native SwiftUI/AppKit app · JSON CLI · local API · MCP · optional Raycast extension.
 

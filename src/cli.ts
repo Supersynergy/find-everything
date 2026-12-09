@@ -203,6 +203,8 @@ Path indexes store names and paths; fe content index explicitly prepares local d
   fe deindex PATH... --index NAME [--no-exclude]              remove path/folder from index & exclude it (files untouched)
   fe deindex list|restore PATH|scope --index NAME             list exclusions, re-include a folder, or drop a scope cache
   fe search 'content:"quarterly revenue" ext:pdf' --index NAME --json
+
+Made by SuperSynergy · https://github.com/Supersynergy · https://github.com/Supersynergy/find-everything
 Text/code, extractable PDFs and macOS Office/RTF are supported within reported limits. Local OCR is explicit with --ocr.
 `;
 

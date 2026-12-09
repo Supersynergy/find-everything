@@ -3183,7 +3183,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       ]
     ))
     credits.append(NSAttributedString(
-      string: "github.com/Supersynergy/find-everything",
+      string: "github.com/Supersynergy",
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+        .link: URL(string: "https://github.com/Supersynergy")!,
+        .paragraphStyle: style,
+      ]
+    ))
+    credits.append(NSAttributedString(
+      string: "  ·  ",
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 11),
+        .foregroundColor: NSColor.tertiaryLabelColor,
+        .paragraphStyle: style,
+      ]
+    ))
+    credits.append(NSAttributedString(
+      string: "find-everything",
       attributes: [
         .font: NSFont.systemFont(ofSize: 11),
         .link: URL(string: "https://github.com/Supersynergy/find-everything")!,

@@ -196,10 +196,11 @@ struct SearchOptionsView: View {
       Button("Open macOS privacy settings") {NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)}
       Text("Files outside configured roots, excluded folders and locations without permission are outside the current index. Grant access only to the folders you want to search.").font(.caption).foregroundStyle(palette.muted)
       Divider()
-      HStack {
+      HStack(spacing: 10) {
         Text("Find Everything · Made by SuperSynergy").font(.caption).fontWeight(.medium).foregroundStyle(palette.muted)
         Spacer()
-        Link("GitHub", destination: URL(string: "https://github.com/Supersynergy/find-everything")!).font(.caption)
+        Link("SuperSynergy", destination: URL(string: "https://github.com/Supersynergy")!).font(.caption)
+        Link("Repository", destination: URL(string: "https://github.com/Supersynergy/find-everything")!).font(.caption)
       }
     }
   }
