@@ -58,12 +58,15 @@ test('smart catch-up auto, extend, deindex, restore, and scope purge preserve in
     // Verify safety guard refuses root '/'.
     assert.throws(()=>execFileSync(process.execPath,[CLI,'deindex','/','--index','demo'],{env,stdio:'pipe'}));
 
-    // 3. Create new files (including one inside the excluded folder and one in a normal folder).
+    // 3. Create new files (including one inside the excluded folder, a symlink loop, and one in a normal folder).
     fs.mkdirSync(extDir,{recursive:true});
     const freshFile=path.join(keepDir,'fresh-today.md');
     const extraDropped=path.join(dropDir,'still-ignored.log');
+    const loopA=path.join(keepDir,'loop-a'),loopB=path.join(keepDir,'loop-b');
     fs.writeFileSync(freshFile,'fresh');
     fs.writeFileSync(extraDropped,'should-stay-excluded');
+    fs.symlinkSync(loopB,loopA);
+    fs.symlinkSync(loopA,loopB);
 
     // 4. Smart catch-up auto: bridges the 3-day gap, syncs freshFile directly into search-demo.sqlite, and honors exclusion.
     const cuRes=runCli(['catch-up','auto','--index','demo','--json'],env);

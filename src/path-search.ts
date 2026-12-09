@@ -289,7 +289,7 @@ export function syncSearch(index:string,interactive=false,budgetMs=0):PendingSea
           if(c.tree){const prefix=c.path.replace(/\/$/,'')+'/';db.query('DELETE FROM files WHERE parent IN (SELECT id FROM directories WHERE path>=? AND path<?)').run(prefix,prefix.slice(0,-1)+'0');const removed=directChanges(db);rowCount-=removed;namesChanged=namesChanged||removed>0;}
           if(c.present===null)continue;
           if(!c.present){remove.run(s.parent,s.name);const removed=directChanges(db);rowCount-=removed;namesChanged=namesChanged||removed>0;}
-          else {const added=add(c.path);rowCount+=added;namesChanged=namesChanged||added>0;try{const stat=fs.statSync(c.path),directory=Number(stat.isDirectory());if(!directory&&!added&&previousSlash.get(s.parent,s.name)?.slash)namesChanged=true;metadata.run(stat.size,stat.mtimeMs,directory,directory,s.parent,s.name);}catch(e){if(!['ENOENT','ENOTDIR','EACCES','EPERM'].includes(e.code))throw e;}}
+          else {const added=add(c.path);rowCount+=added;namesChanged=namesChanged||added>0;try{const stat=fs.statSync(c.path),directory=Number(stat.isDirectory());if(!directory&&!added&&previousSlash.get(s.parent,s.name)?.slash)namesChanged=true;metadata.run(stat.size,stat.mtimeMs,directory,directory,s.parent,s.name);}catch(e){if(!['ENOENT','ENOTDIR','EACCES','EPERM','ELOOP','ENAMETOOLONG'].includes(e.code))throw e;}}
         }
         setMeta(db,'namesRevision',Number(getMeta(db,'namesRevision')??committed)+(namesChanged?1:0));
         setMeta(db,'liveRevision',slice?.applied??revision);
@@ -848,7 +848,7 @@ export function exactPendingLiteral(index:string,pq:ParsedQuery,limit:number,pen
       const old=prepared.query('SELECT size,mtime,dir FROM files WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?').get(s.parent,s.name);
       if((exact.get(...tables.flatMap(()=>[index,p]))?.revision??-1)>applied){
         try{const stat=fs.statSync(p);return {path:stat.isDirectory()?display:p,size:stat.size,mtime:stat.mtimeMs,dir:Number(stat.isDirectory())};}
-        catch(e){if(!['ENOENT','ENOTDIR','EPERM','EACCES'].includes(e.code))throw e;}
+        catch(e){if(!['ENOENT','ENOTDIR','EPERM','EACCES','ELOOP','ENAMETOOLONG'].includes(e.code))throw e;}
       }
       return {path:display,size:old?.size??null,mtime:old?.mtime??null,dir:old?.dir??null};
     });
@@ -908,7 +908,7 @@ export function pendingFilenamePage(index:string,pq:ParsedQuery,limit:number,off
       let display=p;
       if(p.endsWith('/')&&own?.revision>pending.applied){
         try{if(!fs.statSync(clean).isDirectory())display=clean;}
-        catch(e){if(!['ENOENT','ENOTDIR','EPERM','EACCES'].includes(e.code))throw e;}
+        catch(e){if(!['ENOENT','ENOTDIR','EPERM','EACCES','ELOOP','ENAMETOOLONG'].includes(e.code))throw e;}
       }
       heap.add(display);
     }
