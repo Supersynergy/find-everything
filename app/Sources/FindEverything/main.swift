@@ -303,7 +303,9 @@ final class Model: ObservableObject {
   @Published var setupRunning = false
   @Published var savedScopes: [FEScope] = []
   @Published var indexSummaries: [String: String] = [:]
-  private var indexedScopes: Set<FEScope>?
+  @Published var scopeInfos: [String: ScopeInfo] = [:]
+  @Published var showScopePicker = false
+  private(set) var indexedScopes: Set<FEScope>?
   var needsIndex: Bool { indexedScopes.map { !$0.contains(scope) } ?? false }
   @Published var errorMessage: String?
   @Published var actionError: String?
@@ -590,6 +592,9 @@ final class Model: ObservableObject {
       let indexes = try JSONDecoder().decode([SavedIndex].self, from: Data(out.utf8))
       savedScopes = indexes.compactMap { FEScope(rawValue: $0.name) }
         .filter { !FEScope.allCases.contains($0) }
+      scopeInfos = Dictionary(uniqueKeysWithValues: indexes.map { item in
+        (item.name, ScopeInfo(name: item.name, paths: item.paths, count: item.count, stale: item.stale, exists: item.exists))
+      })
       indexSummaries = Dictionary(uniqueKeysWithValues: indexes.map { item in
         (item.name, "\(item.count.map { String($0) } ?? "0") base paths · \(item.exists ? (item.stale ? "older snapshot" : "snapshot") : "not indexed") · \(item.paths.joined(separator: ", ")) · exclusions / permissions apply")
       })
@@ -1138,11 +1143,35 @@ final class Model: ObservableObject {
     }
   }
 
-  func smartCatchUp() {
+  func selectScope(_ target: FEScope) {
+    if target == .custom { indexFolder(); return }
+    scope = target
+    UserDefaults.standard.set(target.rawValue, forKey: "scope")
+    onQueryChange(query, force: true)
+  }
+
+  func toggleQuickFilter(key: String, value: String) {
+    let current = SearchQueryOptions.value(key, in: query)?.lowercased()
+    let nextValue: String? = (current == value.lowercased()) ? nil : value
+    query = SearchQueryOptions.setting(key, nextValue, in: query)
+    onQueryChange(query, force: true)
+  }
+
+  func clearActiveFilters() {
+    var updated = query
+    for key in ["sort", "dm", "ext", "type", "size", "favorites", "in"] {
+      updated = SearchQueryOptions.setting(key, nil, in: updated)
+    }
+    query = updated
+    onQueryChange(query, force: true)
+  }
+
+  func smartCatchUp(for targetScope: FEScope? = nil) {
     guard !indexing else { return }
+    let target = targetScope ?? scope
     indexing = true; errorMessage = nil; indexProgress = nil
-    let index = scope.rawValue; indexingTarget = scope.label
-    indexingStatus = "Smart catch-up (scanning recent changes)…"
+    let index = target.rawValue; indexingTarget = target.label
+    indexingStatus = "Smart catch-up (\(target.label))…"
     enrichmentTask = Task {
       defer { finishIndexing() }
       do {
@@ -1155,15 +1184,39 @@ final class Model: ObservableObject {
         let remaining = reply["remainingBehind"] as? Int ?? 0
         await loadIndexes()
         if recorded == 0 {
-          showToast("Index is already up to date")
+          showToast("\(target.label) is already up to date")
         } else if synced {
-          showToast("Smart catch-up synced \(recorded) recent paths")
+          showToast("Synced \(recorded) recent paths in \(target.label)")
         } else {
           showToast("Recorded \(recorded) paths (\(remaining) pending sync)")
         }
         refreshResults()
       } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
     }
+  }
+
+  func refreshScope(_ target: FEScope) {
+    guard !indexing else { return }
+    let isCustomFolder = !FEScope.allCases.contains(target) && target.rawValue != "everything"
+    if isCustomFolder, let paths = scopeInfos[target.rawValue]?.paths.filter({ $0 != "/" && FileManager.default.fileExists(atPath: $0) }), !paths.isEmpty {
+      indexing = true; errorMessage = nil; indexProgress = nil; indexingTarget = target.label
+      indexingStatus = "Smart refreshing \(target.label)…"
+      enrichmentTask = Task {
+        defer { finishIndexing() }
+        do {
+          let out = try await runTool(["extend"] + paths + ["--index", target.rawValue, "--json"])
+          let reply = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any]
+          let added = reply?["added"] as? Int ?? 0
+          let updated = reply?["updated"] as? Int ?? 0
+          let removed = reply?["removed"] as? Int ?? 0
+          await loadIndexes()
+          showToast("Refreshed \(target.label): +\(added) · \(updated) updated · \(removed) pruned")
+          refreshResults()
+        } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+      }
+      return
+    }
+    smartCatchUp(for: target)
   }
 
   func extendWithFolder() {
@@ -1261,32 +1314,38 @@ final class Model: ObservableObject {
     }
   }
 
-  func deindexCurrentScope() {
+  func deindexScope(_ target: FEScope, confirm: Bool = false) {
     guard !indexing else { return }
-    let index = scope.rawValue
-    let label = scope.label
-    let alert = NSAlert()
-    alert.alertStyle = .warning
-    alert.messageText = "De-index “\(label)”?"
-    alert.informativeText = "This deletes only Find Everything's index cache for “\(index)” to free disk space. Your original files on disk are never modified or deleted."
-    alert.addButton(withTitle: "De-index Scope")
-    alert.addButton(withTitle: "Cancel")
-    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    let index = target.rawValue
+    let label = target.label
+    if confirm {
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = "De-index “\(label)”?"
+      alert.informativeText = "This deletes only Find Everything's index cache for “\(index)” to free disk space. Your original files on disk are never modified or deleted."
+      alert.addButton(withTitle: "De-index Scope")
+      alert.addButton(withTitle: "Cancel")
+      guard alert.runModal() == .alertFirstButtonReturn else { return }
+    }
     indexing = true; errorMessage = nil; indexProgress = nil; indexingTarget = label
-    indexingStatus = "De-indexing scope \(label)…"
+    indexingStatus = "Removing index \(label)…"
     enrichmentTask = Task {
       defer { finishIndexing() }
       do {
         let out = try await runTool(["deindex", "scope", "--index", index, "--json"])
         let reply = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any]
         let freed = reply?["freedBytes"] as? Int64 ?? 0
-        excludedFolders = []
+        if scope == target { excludedFolders = [] }
         await loadIndexes()
         let sizeText = ByteCountFormatter.string(fromByteCount: freed, countStyle: .file)
-        showToast("De-indexed \(label) · freed \(sizeText)")
+        showToast("Removed \(label) · freed \(sizeText) (files untouched)")
         refreshResults()
       } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
     }
+  }
+
+  func deindexCurrentScope() {
+    deindexScope(scope, confirm: true)
   }
 
   func enrich(repair: Bool = false) {
@@ -2200,26 +2259,8 @@ struct SearchView: View {
             }
             if m.resultFocused {m.focusResults()} else {m.focusSearch()}
           }
-        Picker("", selection: $m.scope) {
-          ForEach(m.availableScopes) {
-            Text($0.label).tag($0)
-          }
-        }
-        .labelsHidden().frame(width: 110).accessibilityLabel("Search scope")
-        .help("⌘1–⌘6 or ⌘K → Switch Scope")
-        .onChange(of: m.scope) { s in
-          UserDefaults.standard.set(s.rawValue, forKey: "scope")
-          if s == .custom { m.indexFolder() }
-          else { m.onQueryChange(m.query) }
-        }
-        Menu {
-          Button("Save current search") { m.saveSearch() }.keyboardShortcut("d",modifiers:[.command,.shift])
-          if !m.savedSearches.isEmpty { Divider() }
-          ForEach(m.savedSearches) { saved in Button(saved.title) { m.openSearch(saved) } }
-        } label: { Image(systemName:"bookmark") }
-          .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Saved searches")
-        Button {m.showSortBar.toggle()} label:{Image(systemName:"arrow.up.arrow.down")}.buttonStyle(.borderless)
-          .accessibilityLabel(m.showSortBar ? "Collapse sort bar" : "Expand sort bar").help("Sort options · ⌘⇧S")
+        ScopePickerButton()
+        Divider().frame(height: 16)
         Toggle(isOn:Binding(get:{m.includesFileContents},set:{m.setIncludeFileContents($0)})) {
           Label(m.includesFileContents ? "Names + contents" : "Names",
                 systemImage:m.includesFileContents ? "doc.text.fill" : "doc")
@@ -2227,12 +2268,51 @@ struct SearchView: View {
         .toggleStyle(.button).controlSize(.small).fixedSize()
         .accessibilityLabel("Include file contents")
         .help(m.includesFileContents ? "Search names only · ⌘⇧I" : "Also search indexed text inside files · ⌘⇧I")
-        Button {m.setQueryOption("favorites",SearchQueryOptions.value("favorites",in:m.query)=="true" ? nil : "true")} label:{Image(systemName:SearchQueryOptions.value("favorites",in:m.query)=="true" ? "star.fill" : "star")}.buttonStyle(.borderless).accessibilityLabel("Filter favorites").help("Favorites only · combine with other filters")
+        Menu {
+          Button("Save current search") { m.saveSearch() }.keyboardShortcut("d",modifiers:[.command,.shift])
+          if !m.savedSearches.isEmpty {
+            Divider()
+            ForEach(m.savedSearches) { saved in Button(saved.title) { m.openSearch(saved) } }
+            Divider()
+            Menu("Delete saved search") {
+              ForEach(m.savedSearches) { saved in Button("Remove “\(saved.title)”") { m.removeSearch(saved) } }
+            }
+          }
+        } label: { Image(systemName: m.savedSearches.isEmpty ? "bookmark" : "bookmark.fill") }
+          .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Saved searches").help("Saved searches & bookmarks")
+        Button {m.showSortBar.toggle()} label:{
+          Image(systemName:"arrow.up.arrow.down")
+            .foregroundStyle(m.showSortBar || SearchQueryOptions.value("sort", in: m.query) != nil ? palette.selection : palette.text)
+        }.buttonStyle(.borderless)
+          .accessibilityLabel(m.showSortBar ? "Collapse sort bar" : "Expand sort bar").help("Sort options · ⌘⇧S")
+        Button {m.setQueryOption("favorites",SearchQueryOptions.value("favorites",in:m.query)=="true" ? nil : "true")} label:{
+          Image(systemName:SearchQueryOptions.value("favorites",in:m.query)=="true" ? "star.fill" : "star")
+            .foregroundStyle(SearchQueryOptions.value("favorites",in:m.query)=="true" ? Color.orange : palette.text)
+        }.buttonStyle(.borderless).accessibilityLabel("Filter favorites").help("Favorites only · combine with other filters")
+        Divider().frame(height: 16)
+        Button { m.refreshScope(m.scope) } label: {
+          if m.indexing {
+            ProgressView().controlSize(.mini).frame(width: 14, height: 14)
+          } else {
+            Image(systemName: "arrow.triangle.2.circlepath")
+          }
+        }
+          .buttonStyle(.borderless)
+          .accessibilityLabel("Smart catch-up index")
+          .help("Smart catch-up \(m.scope.label) (recent changes only, no full rebuild)")
+          .disabled(m.indexing)
         Button { m.indexFolder() } label: { Image(systemName: "folder.badge.plus") }
           .buttonStyle(.borderless)
           .accessibilityLabel("Index folder or project")
           .help("Add a folder or project index")
           .disabled(m.indexing)
+        Button { m.showDetail.toggle() } label: {
+          Image(systemName: "sidebar.right")
+            .foregroundStyle(m.showDetail ? palette.selection : palette.text)
+        }
+          .buttonStyle(.borderless)
+          .accessibilityLabel(m.showDetail ? "Hide preview pane" : "Show preview pane")
+          .help("Toggle preview pane · ⌘D")
         Button { m.toggleWindowMode?() } label: { Image(systemName: m.windowMode ? "rectangle.compress.vertical" : "macwindow") }
           .buttonStyle(.borderless)
           .accessibilityLabel(m.windowMode ? "Switch to popup mode" : "Switch to window mode")
@@ -2244,10 +2324,14 @@ struct SearchView: View {
           }
         Button { m.showOptions.toggle() } label: { Image(systemName: "gearshape") }
           .buttonStyle(.borderless).accessibilityLabel("Search options")
-          .help("Options · ⌘,")
+          .help("Settings & De-index · ⌘,")
           .popover(isPresented: $m.showOptions, arrowEdge: .bottom) { SearchOptionsView().environmentObject(m) }
       }
       .foregroundStyle(palette.text).padding(.horizontal,14).padding(.vertical,9).background(palette.surface)
+      if m.display.showQuickFilters {
+        Divider()
+        QuickFilterBar()
+      }
       Divider()
       ResultColumnsView()
       ResultSortBar()
@@ -2886,16 +2970,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     model.focusSearch(selectAll:true)
   }
 
+  private func menuAction(_ title: String, _ action: Selector, _ key: String = "", modifiers: NSEvent.ModifierFlags = [.command], target: AnyObject? = nil) -> NSMenuItem {
+    let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+    if !key.isEmpty { item.keyEquivalentModifierMask = modifiers }
+    item.target = target
+    return item
+  }
+
   private func installApplicationMenu() {
     let menu = NSMenu()
+
+    // App menu
     let applicationItem = NSMenuItem(), applicationMenu = NSMenu(title: "Find Everything")
-    applicationMenu.addItem(NSMenuItem(title: "Quit Find Everything", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    applicationMenu.addItem(menuAction("About Find Everything", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
+    applicationMenu.addItem(.separator())
+    applicationMenu.addItem(menuAction("Settings…", #selector(openSettings), ",", target: self))
+    applicationMenu.addItem(menuAction("Smart Catch-Up Current Index", #selector(runSmartCatchUp), "r", modifiers: [.command, .option], target: self))
+    applicationMenu.addItem(menuAction("Switch Window / Popup", #selector(switchWindowMode), "w", modifiers: [.command, .shift], target: self))
+    applicationMenu.addItem(.separator())
+    applicationMenu.addItem(menuAction("Hide Find Everything", #selector(NSApplication.hide(_:)), "h"))
+    applicationMenu.addItem(menuAction("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", modifiers: [.command, .option]))
+    applicationMenu.addItem(menuAction("Show All", #selector(NSApplication.unhideAllApplications(_:))))
+    applicationMenu.addItem(.separator())
+    applicationMenu.addItem(menuAction("Quit Find Everything", #selector(NSApplication.terminate(_:)), "q"))
     applicationItem.submenu = applicationMenu; menu.addItem(applicationItem)
+
+    // File menu
+    let fileItem = NSMenuItem(), fileMenu = NSMenu(title: "File")
+    fileMenu.addItem(menuAction("Open Selected", #selector(menuOpenSelected), "", target: self))
+    fileMenu.addItem(menuAction("Open Containing Folder", #selector(menuOpenFolder), "", target: self))
+    fileMenu.addItem(menuAction("Reveal in Finder", #selector(menuRevealInFinder), "o", target: self))
+    fileMenu.addItem(menuAction("Quick Look Preview", #selector(menuQuickLook), "y", target: self))
+    fileMenu.addItem(menuAction("Open in Terminal", #selector(menuOpenTerminal), "t", target: self))
+    fileMenu.addItem(.separator())
+    fileMenu.addItem(menuAction("Add Folder or Project to Index…", #selector(chooseFolder), "", target: self))
+    fileMenu.addItem(menuAction("Extend Current Index with Folder…", #selector(menuExtendFolder), "", target: self))
+    fileMenu.addItem(menuAction("De-index Folder…", #selector(menuDeindexFolder), "", target: self))
+    fileMenu.addItem(.separator())
+    fileMenu.addItem(menuAction("Close Window", #selector(menuCloseWindow), "w", target: self))
+    fileItem.submenu = fileMenu; menu.addItem(fileItem)
+
+    // Edit menu
     let editItem = NSMenuItem(), editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(menuAction("Undo", Selector(("undo:")), "z"))
+    editMenu.addItem(menuAction("Redo", Selector(("redo:")), "Z", modifiers: [.command, .shift]))
+    editMenu.addItem(.separator())
     for (title, action, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
       editMenu.addItem(NSMenuItem(title: title, action: Selector(action), keyEquivalent: key))
     }
+    editMenu.addItem(.separator())
+    editMenu.addItem(menuAction("Copy Selected Path(s)", #selector(menuCopyPaths), "c", modifiers: [.command, .option], target: self))
+    editMenu.addItem(menuAction("Copy Selected Name", #selector(menuCopyName), "c", modifiers: [.command, .shift], target: self))
+    editMenu.addItem(.separator())
+    editMenu.addItem(menuAction("Focus Search", #selector(menuFocusSearch), "f", target: self))
+    editMenu.addItem(menuAction("Search in Selected Folder", #selector(menuSearchInFolder), "f", modifiers: [.command, .option], target: self))
     editItem.submenu = editMenu; menu.addItem(editItem)
+
+    // View menu
+    let viewItem = NSMenuItem(), viewMenu = NSMenu(title: "View")
+    viewMenu.addItem(menuAction("Toggle Preview Pane", #selector(menuToggleDetail), "d", target: self))
+    viewMenu.addItem(menuAction("Toggle Quick Filter Bar", #selector(menuToggleQuickFilters), "", target: self))
+    viewMenu.addItem(menuAction("Toggle Sort Bar", #selector(menuToggleSortBar), "s", modifiers: [.command, .shift], target: self))
+    viewMenu.addItem(menuAction("Toggle Compact Rows", #selector(menuToggleCompact), "", target: self))
+    viewMenu.addItem(menuAction("Toggle Names + Contents", #selector(menuToggleContents), "i", modifiers: [.command, .shift], target: self))
+    viewMenu.addItem(menuAction("Favorites Only", #selector(menuToggleFavorites), "", target: self))
+    viewMenu.addItem(.separator())
+    viewMenu.addItem(menuAction("Refresh Results", #selector(menuRefreshResults), "r", target: self))
+    viewMenu.addItem(menuAction("Storage Inspector…", #selector(menuStorageInspector), "", target: self))
+    viewItem.submenu = viewMenu; menu.addItem(viewItem)
+
+    // Index menu
+    let indexItem = NSMenuItem(), indexMenu = NSMenu(title: "Index")
+    indexMenu.addItem(menuAction("Smart Catch-Up Index", #selector(runSmartCatchUp), "", target: self))
+    indexMenu.addItem(menuAction("Extend Index with Folder…", #selector(menuExtendFolder), "", target: self))
+    indexMenu.addItem(menuAction("Add Folder or Project…", #selector(chooseFolder), "", target: self))
+    indexMenu.addItem(.separator())
+    indexMenu.addItem(menuAction("De-index Selected Folder", #selector(menuDeindexSelected), "", target: self))
+    indexMenu.addItem(menuAction("De-index Folder…", #selector(menuDeindexFolder), "", target: self))
+    indexMenu.addItem(menuAction("De-index Current Scope…", #selector(menuDeindexScope), "", target: self))
+    indexMenu.addItem(.separator())
+    indexMenu.addItem(menuAction("Switch Scope: Home", #selector(menuScopeHome), "1", target: self))
+    indexMenu.addItem(menuAction("Switch Scope: Downloads", #selector(menuScopeDownloads), "2", target: self))
+    indexMenu.addItem(menuAction("Switch Scope: Documents", #selector(menuScopeDocuments), "3", target: self))
+    indexMenu.addItem(menuAction("Switch Scope: Applications", #selector(menuScopeApplications), "4", target: self))
+    indexMenu.addItem(menuAction("Switch Scope: All (/)", #selector(menuScopeAll), "5", target: self))
+    indexMenu.addItem(.separator())
+    indexMenu.addItem(menuAction("Rebuild Current Index", #selector(menuRebuild), "r", modifiers: [.command, .shift], target: self))
+    indexMenu.addItem(menuAction("Manage Indexes & Exclusions…", #selector(openSettings), "", target: self))
+    indexItem.submenu = indexMenu; menu.addItem(indexItem)
+
+    // Window menu
+    let windowItem = NSMenuItem(), windowMenu = NSMenu(title: "Window")
+    windowMenu.addItem(menuAction("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
+    windowMenu.addItem(menuAction("Zoom", #selector(NSWindow.performZoom(_:))))
+    windowMenu.addItem(.separator())
+    windowMenu.addItem(menuAction("Switch Window / Popup", #selector(switchWindowMode), "", target: self))
+    windowMenu.addItem(menuAction("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))))
+    windowItem.submenu = windowMenu; menu.addItem(windowItem)
+    NSApp.windowsMenu = windowMenu
+
+    // Help menu
+    let helpItem = NSMenuItem(), helpMenu = NSMenu(title: "Help")
+    helpMenu.addItem(menuAction("Keyboard Shortcuts", #selector(menuShowHelp), "/", target: self))
+    helpMenu.addItem(menuAction("Action Panel", #selector(menuShowActions), "k", target: self))
+    helpItem.submenu = helpMenu; menu.addItem(helpItem)
+    NSApp.helpMenu = helpMenu
+
     NSApp.mainMenu = menu
   }
 
@@ -2966,10 +3146,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let menu = NSMenu()
     let show = NSMenuItem(title: "Show Find Everything", action: #selector(showPanel), keyEquivalent: "")
     show.target = self; menu.addItem(show)
+    let catchUp = NSMenuItem(title: "Smart Catch-Up Index", action: #selector(runSmartCatchUp), keyEquivalent: "")
+    catchUp.target = self; menu.addItem(catchUp)
+    let folder = NSMenuItem(title: "Add Folder or Project…", action: #selector(chooseFolder), keyEquivalent: "")
+    folder.target = self; menu.addItem(folder)
+    let settings = NSMenuItem(title: "Settings & De-index…", action: #selector(openSettings), keyEquivalent: "")
+    settings.target = self; menu.addItem(settings)
+    menu.addItem(.separator())
     let mode = NSMenuItem(title: "Switch Window / Popup", action: #selector(switchWindowMode), keyEquivalent: "")
     mode.target = self; menu.addItem(mode)
-    let folder = NSMenuItem(title: "Index Folder or Project…", action: #selector(chooseFolder), keyEquivalent: "")
-    folder.target = self; menu.addItem(folder)
     menu.addItem(.separator())
     let quit = NSMenuItem(title: "Quit Find Everything", action: #selector(quitApp), keyEquivalent: "")
     quit.target = self; menu.addItem(quit)
@@ -2977,7 +3162,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     statusItem = item
   }
 
+  @objc func openSettings() { showPanel(); model.showOptions = true }
+  @objc func runSmartCatchUp() { showPanel(); model.refreshScope(model.scope) }
   @objc func chooseFolder() { showPanel(); model.indexFolder() }
+  @objc func menuExtendFolder() { showPanel(); model.extendWithFolder() }
+  @objc func menuDeindexFolder() { showPanel(); model.deindexFolder() }
+  @objc func menuDeindexSelected() { showPanel(); if let p = model.currentItem?.path { model.deindexFolder(p) } else { model.deindexFolder() } }
+  @objc func menuDeindexScope() { showPanel(); model.deindexCurrentScope() }
+  @objc func menuOpenSelected() { model.openSelection() }
+  @objc func menuOpenFolder() { model.openSelectionFolder() }
+  @objc func menuRevealInFinder() { model.revealSelection() }
+  @objc func menuQuickLook() { model.performSelected(.preview) }
+  @objc func menuOpenTerminal() { if let p = model.currentItem?.path { model.openTerminal(p) } }
+  @objc func menuCloseWindow() { panel?.orderOut(nil) }
+  @objc func menuCopyPaths() { model.copySelectionPaths() }
+  @objc func menuCopyName() { if let p = model.currentItem?.path { model.copyName(p) } }
+  @objc func menuFocusSearch() { showPanel(); model.focusSearch(selectAll: true) }
+  @objc func menuSearchInFolder() { model.performSelected(.folder) }
+  @objc func menuToggleDetail() { model.showDetail.toggle() }
+  @objc func menuToggleQuickFilters() { model.display.showQuickFilters.toggle() }
+  @objc func menuToggleSortBar() { model.showSortBar.toggle() }
+  @objc func menuToggleCompact() { model.display.compact.toggle() }
+  @objc func menuToggleContents() { model.setIncludeFileContents(!model.includesFileContents) }
+  @objc func menuToggleFavorites() { model.setQueryOption("favorites", SearchQueryOptions.value("favorites", in: model.query) == "true" ? nil : "true") }
+  @objc func menuRefreshResults() { model.refreshResults() }
+  @objc func menuStorageInspector() { showPanel(); model.showStorageInspector = true }
+  @objc func menuRebuild() { showPanel(); model.rebuild() }
+  @objc func menuScopeHome() { showPanel(); model.selectScope(.home) }
+  @objc func menuScopeDownloads() { showPanel(); model.selectScope(.downloads) }
+  @objc func menuScopeDocuments() { showPanel(); model.selectScope(.documents) }
+  @objc func menuScopeApplications() { showPanel(); model.selectScope(.applications) }
+  @objc func menuScopeAll() { showPanel(); model.selectScope(.all) }
+  @objc func menuShowHelp() { showPanel(); model.showHelpPanel() }
+  @objc func menuShowActions() { showPanel(); model.showActions.toggle() }
   @objc func quitApp() { NSApp.terminate(nil) }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

@@ -41,6 +41,7 @@ struct SearchOptionsView: View {
       HStack { Text("Text size"); Slider(value:$m.display.fontSize,in:12...17,step:1);Text("\(Int(m.display.fontSize)) pt").monospacedDigit().frame(width:42) }
       HStack { Text("Name column"); Slider(value:$m.display.nameColumnWidth,in:120...560,step:10);Text("\(Int(m.display.nameColumnWidth)) pt").monospacedDigit().frame(width:48) }
       Toggle("Compact rows",isOn:$m.display.compact)
+      Toggle("Quick filter bar",isOn:$m.display.showQuickFilters)
       Toggle("Alternating row backgrounds",isOn:$m.display.stripedRows)
       Toggle("File icons",isOn:$m.display.showIcons)
       Toggle("Keyboard hints",isOn:$m.viewOptions.keyboardHints)

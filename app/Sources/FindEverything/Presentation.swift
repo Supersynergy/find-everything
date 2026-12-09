@@ -242,9 +242,10 @@ struct DisplayPreferences: Codable, Equatable {
   var fontSize = 13.0
   var debounceMs = 0
   var nameColumnWidth = 240.0
+  var showQuickFilters = true
   init() {}
   enum CodingKeys: String, CodingKey {
-    case appearance, compact, showPath, showType, showSize, showModified, showIcons, stripedRows, groupResults, habitRanking, rememberHistory, fontSize, debounceMs, nameColumnWidth
+    case appearance, compact, showPath, showType, showSize, showModified, showIcons, stripedRows, groupResults, habitRanking, rememberHistory, fontSize, debounceMs, nameColumnWidth, showQuickFilters
   }
   init(from decoder: Decoder) throws {
     self.init(); let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -262,6 +263,7 @@ struct DisplayPreferences: Codable, Equatable {
     fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? fontSize
     debounceMs = try c.decodeIfPresent(Int.self, forKey: .debounceMs) ?? debounceMs
     nameColumnWidth = try c.decodeIfPresent(Double.self, forKey: .nameColumnWidth) ?? nameColumnWidth
+    showQuickFilters = try c.decodeIfPresent(Bool.self, forKey: .showQuickFilters) ?? showQuickFilters
   }
   static let key = "displayPreferences.v1"
   static func load(_ defaults: UserDefaults = .standard) -> Self {

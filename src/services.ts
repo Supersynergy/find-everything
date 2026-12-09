@@ -114,7 +114,7 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
         acceleratorProblem=undefined;break;}
       catch(e){
         acceleratorProblem=`Fast lookup is unavailable; using the complete saved snapshot: ${String(e.message).slice(0,300)}`;
-        if(attempt>=1||!/SQLITE_BUSY|database (table )?is locked/i.test(String(e.message)))break;
+        if(attempt>=1||!/SQLITE_BUSY|SQLITE_CANTOPEN|database (table )?is locked|unable to open database file/i.test(String(e.message)))break;
         await new Promise<void>(r=>setTimeout(r,200));
       }
     }

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { acquireLock, validateName } from './catalog';
 import { INDEX_DIR, INDEX_FREE_RESERVE_BYTES, indexPathFor, ParsedQuery } from './engine';
-import { baseStamp, deltaFor, livePath, hasMergedChanges, journalChanges, liveRevisionFor } from './delta';
+import { baseStamp, deltaFor, livePath, hasMergedChanges, journalChanges, liveRevisionFor, openLiveReadonly } from './delta';
 import {omissionRules,omitted,NOISE_NAMES,NOISE_SUFFIXES} from './file-filters';
 import {contentBucketSql,preferApplications,relevanceOrder,relevanceScore} from './search-ranking';
 import {preparedFileStamp} from './search-cache';
@@ -260,7 +260,7 @@ export function syncSearch(index:string,interactive=false,budgetMs=0):PendingSea
   }
   const current=openProperties(index);if(!current||!fs.existsSync(livePath()))return;
   const source=baseStamp(index),after=Number(getMeta(current,'liveRevision'));
-  const live=new Database(livePath(),{readonly:true});
+  const live=openLiveReadonly();
   let release:(()=>void)|undefined,db:Database|undefined;
   try {
     live.exec('PRAGMA busy_timeout=1000; BEGIN');
@@ -326,7 +326,7 @@ export function newestPreparedMtime(index:string):number|null{
 export function recentJournalPaths(index:string):{present:string[];removed:string[]} {
   const prepared=preparedRevision(index);
   if(!prepared||!fs.existsSync(livePath()))return {present:[],removed:[]};
-  const db=new Database(livePath(),{readonly:true});
+  const db=openLiveReadonly();
   try{
     db.exec("PRAGMA busy_timeout=50; PRAGMA cache_size=-512");
     const state=db.query('SELECT stamp,revision FROM scopes WHERE name=?').get(index);
@@ -774,7 +774,7 @@ export function canReadPendingLiteral(pq:ParsedQuery,offset:number) {
 }
 export function exactPendingLiteral(index:string,pq:ParsedQuery,limit:number,pending:PendingSearch,preview=false) {
   const prepared=openReady(index,true);if(!prepared)return;
-  const live=new Database(livePath(),{readonly:true}),literal=pq.constraints[0].literal!.normalize('NFC').toLowerCase(),nameOnly=pq.constraints[0].field==='name'||nameText(pq,pq.constraints[0].literal!);
+  const live=openLiveReadonly(),literal=pq.constraints[0].literal!.normalize('NFC').toLowerCase(),nameOnly=pq.constraints[0].field==='name'||nameText(pq,pq.constraints[0].literal!);
   const candidates=new Map<string,string>(),quoted='"'+literal.replace(/"/g,'""')+'"';
   // Keeping all matches below a fixed ceiling permits the ordinary SQLite
   // ordering for broad/paginated results and bounds memory for this fast path.
@@ -867,7 +867,7 @@ export function pendingFilenamePage(index:string,pq:ParsedQuery,limit:number,off
   const terms=[...pq.fuzzy.flatMap(t=>t.replace(/^'/,'').split('|')),...pq.constraints.filter(c=>!c.negate&&c.field!=='folder').map(c=>c.literal||'')].filter(t=>t.length>=2);
   if(!terms.length)return;
   const prepared=openReady(index);if(!prepared)return;
-  const live=new Database(livePath(),{readonly:true});
+  const live=openLiveReadonly();
   try{
     live.exec('PRAGMA busy_timeout=1000;BEGIN');
     const state=live.query('SELECT revision FROM scopes WHERE name=? AND stamp=?').get(index,pending.source);
@@ -922,7 +922,7 @@ export function pendingFilenamePage(index:string,pq:ParsedQuery,limit:number,off
  * (bounded by LIVE_PATH_LIMIT) and verifies every candidate against newer tombstones and
  * subtree barriers, so a huge merged backlog never blocks a query. */
 function recentJournalMatches(index:string,pq:ParsedQuery,pending:PendingSearch,basePaths:string[]=[],budgetMs=1500):{fresh:string[];removed:Set<string>} {
-  const live=new Database(livePath(),{readonly:true}),matches=queryMatcher(pq),started=performance.now();
+  const live=openLiveReadonly(),matches=queryMatcher(pq),started=performance.now();
   const found=new Map<string,string>();
   try{
     live.exec('PRAGMA busy_timeout=1000;BEGIN');

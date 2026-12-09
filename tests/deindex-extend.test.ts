@@ -73,6 +73,10 @@ test('smart catch-up auto, extend, deindex, restore, and scope purge preserve in
     assert(cuRes.windowSeconds>=2*86400,`auto window should cover ~3d gap, got ${cuRes.windowSeconds}s`);
     assert(cuRes.recorded>=1);
     assert.equal(cuRes.synced,true);
+    // Regression check: reading live.sqlite when WAL -shm/-wal are absent must never throw SQLITE_CANTOPEN ("unable to open database file").
+    for(const suffix of ['-shm','-wal']){const f=path.join(data,'live.sqlite'+suffix);if(fs.existsSync(f))fs.rmSync(f,{force:true});}
+    const statusAfterClose=runCli(['search','fresh-today.md','--index','demo','--json'],env);
+    assert((statusAfterClose.paths||[]).some((p:string)=>p.endsWith('fresh-today.md')),'search must succeed even when WAL -shm is absent');
     const db2=new Database(dbFile,{readonly:true});
     try{
       const freshRow=db2.query("SELECT mtime,size FROM files WHERE name='fresh-today.md'").get();

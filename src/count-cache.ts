@@ -14,6 +14,8 @@ function open(index:string,write=false):Database|undefined{
   if(!fs.existsSync(file)){if(!write)return;const fd=fs.openSync(file,'wx',0o600);fs.closeSync(fd);}
   const stat=fs.lstatSync(file);
   if(!stat.isFile()||stat.isSymbolicLink()||stat.mode&0o077||process.getuid&&stat.uid!==process.getuid())return;
+  if(!write&&fs.existsSync(file+'-journal'))return;
+  if(write&&fs.existsSync(file+'-journal')){try{fs.rmSync(file+'-journal',{force:true});}catch{}}
   const db=new Database(file,{readonly:!write});
   try{db.exec('PRAGMA busy_timeout=50; PRAGMA cache_size=-256;');if(write)db.exec('PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF; PRAGMA max_page_count=512; CREATE TABLE IF NOT EXISTS counts(key TEXT PRIMARY KEY,body TEXT NOT NULL,at INTEGER NOT NULL);');return db;}
   catch{db.close();return;}

@@ -68,10 +68,30 @@ export function mergeLiveBatch(db:Database,scope:string) {
   }catch(error){if(db.inTransaction)db.exec('ROLLBACK');throw error;}
 }
 export function baseStamp(index: string): string { const file=indexPathFor(index);recoverPublishedCompaction(file);const s = fs.statSync(file); return `${s.mtimeMs}:${s.size}`; }
+/** Open live.sqlite for read-only inspection even when no writer currently holds WAL -shm. */
+export function openLiveReadonly(): Database {
+  const file = livePath();
+  let db: Database | undefined;
+  try {
+    db = new Database(file, { readonly: true });
+    // SQLite opens WAL handles lazily; probe sqlite_master here so missing -shm
+    // triggers the safe query_only fallback instead of throwing CANTOPEN later.
+    db.exec('PRAGMA busy_timeout=1000;');
+    db.query('SELECT 1 FROM sqlite_master LIMIT 1').get();
+    return db;
+  } catch (e: any) {
+    try { db?.close(); } catch {}
+    if (!/CANTOPEN|unable to open database file/i.test(`${e?.code ?? ''} ${e?.message ?? ''}`)) throw e;
+    const fallback = new Database(file, { create: false });
+    fallback.exec('PRAGMA busy_timeout=1000; PRAGMA query_only=ON;');
+    fallback.query('SELECT 1 FROM sqlite_master LIMIT 1').get();
+    return fallback;
+  }
+}
 /** Scope-local clock; unrelated journal writes must not invalidate search bodies. */
 export function liveRevisionFor(index: string): number {
   if (!fs.existsSync(livePath())) return 0;
-  const db = new Database(livePath(), { readonly: true });
+  const db = openLiveReadonly();
   try {
     db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size=-1024;');
     return db.query('SELECT revision FROM scopes WHERE name=? AND stamp=?').get(index, baseStamp(index))?.revision ?? 0;
@@ -95,7 +115,7 @@ export function openLive(): Database {
 }
 export function liveStatus(index: string) {
   if (!fs.existsSync(livePath())) return { watching: false, revision: 0, problem: null };
-  const db = new Database(livePath(), { readonly: true });
+  const db = openLiveReadonly();
   db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size=-4096;');
   try {
     const row = db.query("SELECT * FROM scopes WHERE name=? AND stamp=?").get(index, baseStamp(index));
@@ -113,7 +133,7 @@ export function deltaFor(index: string) {
   const exact = new Map<string, { present: number; revision: number }>(), trees = new Map<string, number>();
   let revision = 0;
   if (fs.existsSync(livePath())) {
-    const db = new Database(livePath(), { readonly: true });
+    const db = openLiveReadonly();
     db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size=-4096;');
     try {
       // A publisher holds the journal write lock across the file swap and stamp
@@ -154,7 +174,7 @@ export function deltaFor(index: string) {
 export function visibleJournalPaths(index: string, paths: string[]): Set<string> {
   const visible = new Set(paths);
   if (!paths.length || !fs.existsSync(livePath())) return visible;
-  const db = new Database(livePath(), { readonly: true });
+  const db = openLiveReadonly();
   try {
     db.exec('PRAGMA busy_timeout=1000; BEGIN');
     const stamp = baseStamp(index);

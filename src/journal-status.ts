@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import {Database} from 'bun:sqlite';
-import {baseStamp,hasMergedChanges,livePath,liveMergeThreshold,LIVE_MERGE_BATCH,LIVE_PATH_LIMIT} from './delta';
+import {baseStamp,hasMergedChanges,livePath,liveMergeThreshold,LIVE_MERGE_BATCH,LIVE_PATH_LIMIT,openLiveReadonly} from './delta';
 
 /** On-demand inspection. Regular search and update polling never count these rows. */
 export function journalStatus(index:string) {
   const config={index,threshold:liveMergeThreshold(),hardLimit:LIVE_PATH_LIMIT,batchSize:LIVE_MERGE_BATCH};
   if(!fs.existsSync(livePath()))return {...config,initialized:false};
-  const db=new Database(livePath(),{readonly:true});
+  const db=openLiveReadonly();
   try {
     db.exec('PRAGMA busy_timeout=2000; BEGIN');
     const scope=db.query('SELECT revision,problem,lastChange FROM scopes WHERE name=?').get(index);
