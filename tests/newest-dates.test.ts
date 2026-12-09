@@ -70,3 +70,44 @@ test('newest view corrects still-indexed dates before sorting and paging, withou
     rmSync(temp,{recursive:true,force:true});
   }
 });
+
+test('newest view bridges multi-day index gaps by real mtime without Spotlight or disk writes',async()=>{
+  const temp=realpathSync(mkdtempSync(path.join(tmpdir(),'fe-gap-'))),root=path.join(temp,'docs'),cache=path.join(temp,'cache');
+  const env={...process.env,FE_DATA_DIR:cache,FE_CONFIG_DIR:path.join(temp,'config'),FE_LEARNING_FILE:path.join(temp,'learn.json')};
+  const cli=process.env.FE_TEST_CLI||process.execPath,prefix=process.env.FE_TEST_CLI?[]:[path.resolve('src/cli.ts')];
+  const run=(...args:string[])=>JSON.parse(execFileSync(cli,[...prefix,...args,'--json'],{env,encoding:'utf8',timeout:12000}));
+  try{
+    mkdirSync(root);
+    const now=Date.now()/1000;
+    const oldIndexed=path.join(root,'baseline-5d.txt');
+    writeFileSync(oldIndexed,'baseline');
+    utimesSync(oldIndexed,now-5*86400,now-5*86400);
+    // Add 45 alphabetically later older files so alphabetical slicing would miss "a-" files.
+    for(let i=0;i<45;i++){
+      const filler=path.join(root,`z-older-${String(i).padStart(2,'0')}.txt`);
+      writeFileSync(filler,'old');
+      utimesSync(filler,now-6*86400-i,now-6*86400-i);
+    }
+    run('index',root,'--name','demo');run('prepare','--index','demo');run('properties','--index','demo');
+    const accelerator=path.join(cache,'search-demo.sqlite'),before=readFileSync(accelerator);
+
+    // Create files across the 5-day gap: 4 days ago, 2 days ago (alphabetically first!), and 3 hours ago in a nested folder.
+    const day4=path.join(root,'day4-report.pdf');
+    writeFileSync(day4,'d4');utimesSync(day4,now-4*86400,now-4*86400);
+    const day2=path.join(root,'aaa-day2-invoice.pdf');
+    writeFileSync(day2,'d2');utimesSync(day2,now-2*86400,now-2*86400);
+    const sub=path.join(root,'nested');mkdirSync(sub);
+    const hour3=path.join(sub,'alpha-3h.md');
+    writeFileSync(hour3,'h3');utimesSync(hour3,now-3*3600,now-3*3600);
+
+    const script=`import {effectiveOptions} from './src/engine';import {collectRecent} from './src/recent-files';
+      const r=await collectRecent('demo',effectiveOptions('demo'),async()=>[]);
+      console.log(JSON.stringify(r.rows.map(x=>x.path)));`;
+    const found:string[]=JSON.parse(execFileSync(process.execPath,['-e',script],{env,encoding:'utf8',timeout:8000}));
+    assert.deepEqual(found,[hour3,day2,day4],'Must bridge the entire 5-day gap in true mtime order including alphabetically early and nested files');
+    assert.deepEqual(readFileSync(accelerator),before,'Gap bridging must not modify search-demo.sqlite');
+    assert.equal(existsSync(path.join(cache,'counts-demo.sqlite')),false,'Gap bridging must not create count cache files');
+  }finally{
+    rmSync(temp,{recursive:true,force:true});
+  }
+});

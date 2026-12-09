@@ -59,11 +59,14 @@ precondition(migrated.keyboardHints)
 searchOptions.cacheMiB=16;searchOptions.persist(defaults);precondition(SearchViewOptions.load(defaults).cacheMiB==16)
 defer { defaults.removePersistentDomain(forName:name) }
 var prefs=DisplayPreferences.load(defaults)
-precondition(prefs.compact && prefs.appearance == "system")
-prefs.appearance="dark";prefs.fontSize=16;prefs.showSize=false;prefs.debounceMs=200
+precondition(prefs.compact && prefs.appearance == "system" && prefs.nameColumnWidth == 240)
+prefs.appearance="dark";prefs.fontSize=16;prefs.showSize=false;prefs.debounceMs=200;prefs.nameColumnWidth=310
 prefs.persist(defaults)
 precondition(DisplayPreferences.load(defaults) == prefs)
 let raw=defaults.data(forKey:DisplayPreferences.key);prefs.persist(defaults);precondition(raw==defaults.data(forKey:DisplayPreferences.key))
+defaults.set(Data("{\"appearance\":\"dark\",\"fontSize\":14,\"debounceMs\":0}".utf8),forKey:DisplayPreferences.key)
+precondition(DisplayPreferences.load(defaults).nameColumnWidth == 240,"Legacy display preferences must default nameColumnWidth to 240")
+var invalidWidth=prefs;invalidWidth.nameColumnWidth=900;invalidWidth.persist(defaults);precondition(DisplayPreferences.load(defaults) == DisplayPreferences())
 var invalid=prefs;invalid.fontSize=100;invalid.persist(defaults);precondition(DisplayPreferences.load(defaults) == DisplayPreferences())
 let saved=SavedSearch(id:UUID(),query:"(kurze düstere Lasersounds)",index:"sounds")
 SavedSearch.persist([saved],defaults);precondition(SavedSearch.load(defaults)==[saved])

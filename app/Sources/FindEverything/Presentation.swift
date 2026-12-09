@@ -241,12 +241,35 @@ struct DisplayPreferences: Codable, Equatable {
   var rememberHistory = true
   var fontSize = 13.0
   var debounceMs = 0
+  var nameColumnWidth = 240.0
+  init() {}
+  enum CodingKeys: String, CodingKey {
+    case appearance, compact, showPath, showType, showSize, showModified, showIcons, stripedRows, groupResults, habitRanking, rememberHistory, fontSize, debounceMs, nameColumnWidth
+  }
+  init(from decoder: Decoder) throws {
+    self.init(); let c = try decoder.container(keyedBy: CodingKeys.self)
+    appearance = try c.decodeIfPresent(String.self, forKey: .appearance) ?? appearance
+    compact = try c.decodeIfPresent(Bool.self, forKey: .compact) ?? compact
+    showPath = try c.decodeIfPresent(Bool.self, forKey: .showPath) ?? showPath
+    showType = try c.decodeIfPresent(Bool.self, forKey: .showType) ?? showType
+    showSize = try c.decodeIfPresent(Bool.self, forKey: .showSize) ?? showSize
+    showModified = try c.decodeIfPresent(Bool.self, forKey: .showModified) ?? showModified
+    showIcons = try c.decodeIfPresent(Bool.self, forKey: .showIcons) ?? showIcons
+    stripedRows = try c.decodeIfPresent(Bool.self, forKey: .stripedRows) ?? stripedRows
+    groupResults = try c.decodeIfPresent(Bool.self, forKey: .groupResults) ?? groupResults
+    habitRanking = try c.decodeIfPresent(Bool.self, forKey: .habitRanking) ?? habitRanking
+    rememberHistory = try c.decodeIfPresent(Bool.self, forKey: .rememberHistory) ?? rememberHistory
+    fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? fontSize
+    debounceMs = try c.decodeIfPresent(Int.self, forKey: .debounceMs) ?? debounceMs
+    nameColumnWidth = try c.decodeIfPresent(Double.self, forKey: .nameColumnWidth) ?? nameColumnWidth
+  }
   static let key = "displayPreferences.v1"
   static func load(_ defaults: UserDefaults = .standard) -> Self {
     guard let data = defaults.data(forKey:key), data.count < 8192,
           let value = try? JSONDecoder().decode(Self.self,from:data),
           ["system","light","dark"].contains(value.appearance),
-          (12...17).contains(value.fontSize), [0,60,120,200,350].contains(value.debounceMs) else { return Self() }
+          (12...17).contains(value.fontSize), [0,60,120,200,350].contains(value.debounceMs),
+          (120...560).contains(value.nameColumnWidth) else { return Self() }
     return value
   }
   func persist(_ defaults: UserDefaults = .standard) {

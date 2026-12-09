@@ -39,6 +39,7 @@ struct SearchOptionsView: View {
     VStack(alignment:.leading,spacing:12) {
       Picker("Theme",selection:$m.display.appearance) { Text("System").tag("system");Text("Light").tag("light");Text("Dark").tag("dark") }.pickerStyle(.segmented)
       HStack { Text("Text size"); Slider(value:$m.display.fontSize,in:12...17,step:1);Text("\(Int(m.display.fontSize)) pt").monospacedDigit().frame(width:42) }
+      HStack { Text("Name column"); Slider(value:$m.display.nameColumnWidth,in:120...560,step:10);Text("\(Int(m.display.nameColumnWidth)) pt").monospacedDigit().frame(width:48) }
       Toggle("Compact rows",isOn:$m.display.compact)
       Toggle("Alternating row backgrounds",isOn:$m.display.stripedRows)
       Toggle("File icons",isOn:$m.display.showIcons)

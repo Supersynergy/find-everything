@@ -1719,14 +1719,21 @@ struct RowView: View {
         Image(nsImage:ResultIcons.icon(for:item.path,directory:directory)).resizable()
           .frame(width:m.display.compact ? 16 : 24,height:m.display.compact ? 16 : 24)
       }
-      VStack(alignment:.leading,spacing:3) {
+      if m.display.compact && m.display.showPath {
         HStack(spacing:4) {
           if pinned {Image(systemName:"star.fill").font(.system(size:10)).foregroundStyle(secondary).accessibilityLabel("Favorite")}
           Text(item.name).font(.system(size:m.display.fontSize,weight:selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
-        }.foregroundStyle(label)
-        if !m.display.compact && m.display.showPath { Text(fullDirectory).font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle) }
-      }.frame(minWidth:96,maxWidth:.infinity,alignment:.leading)
-      if m.display.compact && m.display.showPath { Text(fullDirectory).font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle).frame(minWidth:100,maxWidth:.infinity,alignment:.leading) }
+        }.foregroundStyle(label).frame(width:m.display.nameColumnWidth,alignment:.leading)
+        Text(fullDirectory).font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle).frame(minWidth:120,maxWidth:.infinity,alignment:.leading)
+      } else {
+        VStack(alignment:.leading,spacing:3) {
+          HStack(spacing:4) {
+            if pinned {Image(systemName:"star.fill").font(.system(size:10)).foregroundStyle(secondary).accessibilityLabel("Favorite")}
+            Text(item.name).font(.system(size:m.display.fontSize,weight:selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
+          }.foregroundStyle(label)
+          if !m.display.compact && m.display.showPath { Text(fullDirectory).font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle) }
+        }.frame(minWidth:96,maxWidth:.infinity,alignment:.leading)
+      }
       if m.display.showType { Text(directory ? "Folder" : (item.path as NSString).pathExtension.uppercased()).lineLimit(1).frame(width:48,alignment:.leading) }
       if m.display.showSize { Text(directory ? "—" : sizeValue.map(humanSize) ?? "—").monospacedDigit().frame(width:68,alignment:.trailing) }
       if m.display.showModified {
@@ -1773,8 +1780,16 @@ struct ResultColumnsView: View {
           .help("Filters · ⌘⇧3")
           // The filters live in their own popover so opening them never pushes the results down.
           .popover(isPresented:Binding(get:{m.columnFilter != nil},set:{if !$0 {m.columnFilter=nil}}),arrowEdge:.bottom) {ResultFiltersView().environmentObject(m)}
-        heading(.name).frame(minWidth:96,maxWidth:.infinity,alignment:.leading)
-        if m.display.compact && m.display.showPath {heading(.path).frame(minWidth:100,maxWidth:.infinity,alignment:.leading)}
+        if m.display.compact && m.display.showPath {
+          heading(.name)
+            .frame(width:m.display.nameColumnWidth,alignment:.leading)
+            .overlay(alignment:.trailing) {
+              ColumnResizeDivider(width:$m.display.nameColumnWidth,palette:palette)
+            }
+          heading(.path).frame(minWidth:120,maxWidth:.infinity,alignment:.leading)
+        } else {
+          heading(.name).frame(minWidth:96,maxWidth:.infinity,alignment:.leading)
+        }
         if m.display.showType {heading(.type).frame(width:48,alignment:.leading)}
         if m.display.showSize {heading(.size).frame(width:68,alignment:.trailing)}
         if m.display.showModified {heading(.modified).frame(width:72,alignment:.trailing)}
@@ -1827,6 +1842,35 @@ struct ResultColumnsView: View {
         }.font(.system(size:11)).padding(.horizontal,14).padding(.bottom,6)
       }
     }.foregroundStyle(palette.text).background(palette.surface)
+  }
+}
+
+private struct ColumnResizeDivider: View {
+  @Binding var width: Double
+  let palette: SearchPalette
+  @State private var dragStart: Double?
+  @State private var hovering = false
+  var body: some View {
+    Rectangle()
+      .fill(hovering || dragStart != nil ? palette.selection : palette.border.opacity(0.4))
+      .frame(width: hovering || dragStart != nil ? 2 : 1, height: 14)
+      .frame(width: 10, height: 18)
+      .contentShape(Rectangle())
+      .onHover { inside in
+        hovering = inside
+        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+      }
+      .gesture(
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+          .onChanged { value in
+            let start = dragStart ?? width
+            if dragStart == nil { dragStart = start }
+            width = min(560, max(120, (start + value.translation.width).rounded()))
+          }
+          .onEnded { _ in dragStart = nil }
+      )
+      .onTapGesture(count: 2) { width = 240 }
+      .help("Drag to resize Name column · double-click to reset")
   }
 }
 

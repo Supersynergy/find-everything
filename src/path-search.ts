@@ -316,7 +316,11 @@ export function recentPreparedPaths(index:string):string[]{
   const db=openReady(index);if(!db)return [];
   return db.query(`SELECT d.path||f.name AS path FROM files f INDEXED BY file_modified
     CROSS JOIN directories d ON d.id=f.parent WHERE f.mtime IS NOT NULL
-    ORDER BY f.mtime DESC,f.id DESC LIMIT 64`).all().map((x:any)=>x.path);
+    ORDER BY f.mtime DESC,f.id DESC LIMIT 128`).all().map((x:any)=>x.path);
+}
+export function newestPreparedMtime(index:string):number|null{
+  const db=openReady(index);if(!db)return null;
+  return (db.query('SELECT max(mtime) AS m FROM files INDEXED BY file_modified WHERE mtime IS NOT NULL').get() as {m:number|null}|null)?.m ?? null;
 }
 
 export function recentJournalPaths(index:string):{present:string[];removed:string[]} {
