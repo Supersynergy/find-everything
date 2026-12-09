@@ -19,18 +19,27 @@ export function autoCatchUpWindowSeconds(name:string,indexedAt?:string|null):num
   return Math.max(3600,Math.min(30*86400,gapSeconds));
 }
 
+const AUTO_ROOT_CACHE_EXCLUDES=[
+  'cache/pnpm','cache/uv','go/pkg/mod','Library/Caches','.cache','.npm','.pnpm-store','.Trash',
+  'private/var','private/tmp','System/Volumes',
+];
+
 /** Dropped or missed filesystem events leave files that the live journal never saw. This lists what
  * changed within a window using the scope's own scan rules, records those paths as present in the
  * journal, and syncs them directly into the fast lookup without a full rescan. */
 export async function catchUpRecent(name:string,windowSeconds:number,roots:string[]=[],maxPaths=400_000,signal?:AbortSignal){
   const scope=indexStatus().find(s=>s.name===name);
   if(!scope?.exists)throw new Error(`No saved index ${name}; create it first`);
-  const effectiveWindow=windowSeconds===0?autoCatchUpWindowSeconds(name,scope.indexedAt):windowSeconds;
+  const isAuto=windowSeconds===0;
+  const effectiveWindow=isAuto?autoCatchUpWindowSeconds(name,scope.indexedAt):windowSeconds;
   if(!Number.isFinite(effectiveWindow)||effectiveWindow<60||effectiveWindow>90*86400)throw new Error('Window must be 1 minute to 90 days');
   const args=['--absolute-path','--color=never','--print0','--threads','2','--changed-within',`${Math.ceil(effectiveWindow)}s`];
   if(scope.options.includeHidden)args.push('--hidden');
   if(scope.options.includeIgnored)args.push('--no-ignore');
   for(const e of scope.exclusions)args.push('--exclude',e);
+  if(isAuto&&!roots.length&&scope.paths.includes('/')){
+    for(const e of AUTO_ROOT_CACHE_EXCLUDES)args.push('--exclude',e);
+  }
   const below=(p:string,r:string)=>p===r||p.startsWith(r.endsWith('/')?r:r+'/');
   const chosen=roots.length?roots.map(r=>path.resolve(r.startsWith('~/')?path.join(os.homedir(),r.slice(2)):r)):scope.paths;
   for(const r of chosen)if(!scope.paths.some(s=>below(r,s)))throw new Error(`${r} is outside the ${name} index roots`);
@@ -43,7 +52,7 @@ export async function catchUpRecent(name:string,windowSeconds:number,roots:strin
     db.query('INSERT INTO scopes(name,stamp,revision,pid) VALUES (?,?,0,?) ON CONFLICT(name) DO UPDATE SET stamp=excluded.stamp,revision=0,pid=excluded.pid').run(name,stamp,process.pid);
   }
   const upsert=db.query('INSERT INTO changes VALUES (?,?,1,0,?) ON CONFLICT(scope,path) DO UPDATE SET present=1,revision=excluded.revision');
-  const started=performance.now();let listed=0,recorded=0,batch:string[]=[];
+  const started=performance.now();let listed=0,recorded=0,truncated=false,batch:string[]=[];
   const flush=()=>{
     if(!batch.length)return;
     const paths=batch;batch=[];
@@ -67,10 +76,16 @@ export async function catchUpRecent(name:string,windowSeconds:number,roots:strin
       const parts=rest.split('\0');rest=parts.pop()!;
       for(const raw of parts){
         if(!raw)continue;
-        listed++;if(listed>maxPaths){kill();throw new Error(`More than ${maxPaths} changed paths; narrow the window or choose folders with --under`);}
+        listed++;
+        if(listed>maxPaths){
+          kill();
+          if(isAuto){truncated=true;break;}
+          throw new Error(`More than ${maxPaths} changed paths; narrow the window or choose folders with --under`);
+        }
         batch.push(raw);
         if(batch.length>=2000)flush();
       }
+      if(truncated)break;
       if(signal?.aborted)throw new Error('Catch-up canceled');
     }
     flush();
@@ -80,11 +95,11 @@ export async function catchUpRecent(name:string,windowSeconds:number,roots:strin
   // without forcing a full rebuild.
   let synced=false,remainingBehind=0;
   if(recorded>0&&fs.existsSync(searchIndexPath(name))){
-    const pending=syncSearch(name,false,60_000);
+    const pending=syncSearch(name,false,90_000);
     if(!pending){synced=true;remainingBehind=0;}
     else {synced=false;remainingBehind=Math.max(0,pending.target-pending.applied);}
   }
-  return {index:name,windowSeconds:effectiveWindow,listed,recorded,synced,remainingBehind,elapsedMs:Math.round(performance.now()-started)};
+  return {index:name,windowSeconds:effectiveWindow,listed,recorded,truncated,synced,remainingBehind,elapsedMs:Math.round(performance.now()-started)};
 }
 
 /** Smartly extend or refresh specific folder(s) inside an existing prepared index
