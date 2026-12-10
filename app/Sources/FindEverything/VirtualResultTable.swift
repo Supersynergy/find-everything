@@ -181,14 +181,21 @@ struct VirtualResultTable: NSViewRepresentable {
       menu.addItem(menuItem("Open Containing Folder") {m.openSelectionFolder()})
       menu.addItem(menuItem("Show in Finder") {m.revealSelection()})
       menu.addItem(menuItem("Copy Path\(count>1 ? "s" : "")") {m.copySelectionPaths()})
+      menu.addItem(menuItem("Copy Name\(count>1 ? "s" : "")") {m.copySelectionNames()})
+      menu.addItem(menuItem("Copy Details (Name · Size · Date · Path)") {m.copySelectionDetails()})
+      menu.addItem(menuItem("Copy Shell Path\(count>1 ? "s" : "")") {m.copySelectionShellPaths()})
+      menu.addItem(menuItem("Copy Markdown Link\(count>1 ? "s" : "")") {m.copySelectionMarkdownLinks()})
+      menu.addItem(menuItem(count>1 ? "Copy \(count) Files (for Finder)" : "Copy File") {m.copySelectionFiles()})
       menu.addItem(menuItem("Filter by Selected File Types") {m.filterSelectionTypes()})
+      if count>1 {
+        menu.addItem(.separator())
+        menu.addItem(menuItem("Move \(count) Items to Trash") {m.trashSelection()})
+      }
       if count==1 {
         menu.addItem(.separator())
         menu.addItem(menuItem("Search in This Folder") {m.searchInFolder(result.path)})
         menu.addItem(menuItem("De-index This Folder") {m.deindexFolder(result.path)})
         menu.addItem(menuItem("Open in Terminal") {m.openTerminal(result.path)})
-        menu.addItem(menuItem("Copy Name") {m.copyName(result.path)})
-        menu.addItem(menuItem("Copy File") {m.copyFile(result.path)})
         menu.addItem(menuItem("Copy Contents") {m.copyContents(result.path)})
         menu.addItem(menuItem(m.pinnedSet.contains(result.path) ? "Remove from Favorites" : "Add to Favorites") {m.togglePin(result.path)})
         menu.addItem(.separator())

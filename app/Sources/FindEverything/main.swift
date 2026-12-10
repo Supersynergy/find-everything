@@ -1628,9 +1628,122 @@ final class Model: ObservableObject {
     if selectedRows.count<=1,let item=currentItem {openFolder(item.path);return}
     revealSelection()
   }
+  func selectAllResults() {
+    guard canInteractWithResults, resultCount > 0 else { return }
+    let limit = min(resultCount, 1000)
+    let start = windowStart
+    let end = min(resultCount, start + limit)
+    let range = start..<end
+    guard !range.isEmpty else { return }
+    focusResults(); selectionNeedsConfirmation = false; selectionWasExplicit = true
+    selectedRows = IndexSet(integersIn: range)
+    selected = range.lowerBound
+    selectionAnchor = range.lowerBound
+    showToast("Selected \(selectedRows.count) file\(selectedRows.count == 1 ? "" : "s")")
+  }
+  func clearMultiSelection() {
+    guard resultCount > 0 else { return }
+    let row = max(0, min(selected, resultCount - 1))
+    selectRows(IndexSet(integer: row), lead: row)
+  }
+  var selectedSummaryText: String {
+    let count = selectedRows.count
+    guard count > 1 else { return "" }
+    var totalBytes: Int64 = 0, knownCount = 0
+    for row in selectedRows.prefix(1000) {
+      if let sz = cachedResult(at: row)?.indexedSize {
+        totalBytes += Int64(sz); knownCount += 1
+      }
+    }
+    if knownCount > 0 {
+      let sizeStr = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+      return "\(count) selected · \(sizeStr)"
+    }
+    return "\(count) selected"
+  }
   func copySelectionPaths() {
     if selectedRows.count<=1,let item=currentItem {copyPath(item.path);return}
-    withSelectedItems {self.copyPath($0.map(\.path).joined(separator:"\n"))}
+    withSelectedItems {items in
+      let pb = NSPasteboard.general; pb.clearContents()
+      pb.setString(items.map(\.path).joined(separator:"\n"), forType:.string)
+      self.showToast("Copied \(items.count) paths")
+    }
+  }
+  func copySelectionNames() {
+    if selectedRows.count<=1,let item=currentItem {copyName(item.path);return}
+    withSelectedItems {items in
+      let pb = NSPasteboard.general; pb.clearContents()
+      pb.setString(items.map(\.name).joined(separator:"\n"), forType:.string)
+      self.showToast("Copied \(items.count) names")
+    }
+  }
+  func copySelectionDetails() {
+    withSelectedItems {items in
+      let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd HH:mm"
+      var lines = ["Name\tSize\tModified\tPath"]
+      var totalBytes: Int64 = 0
+      for it in items {
+        let sizeStr: String
+        if let sz = it.indexedSize {
+          totalBytes += Int64(sz)
+          sizeStr = ByteCountFormatter.string(fromByteCount: Int64(sz), countStyle: .file)
+        } else { sizeStr = "-" }
+        let modStr = it.indexedMtime.map { df.string(from: Date(timeIntervalSince1970: $0 / 1000)) } ?? "-"
+        lines.append("\(it.name)\t\(sizeStr)\t\(modStr)\t\(it.path)")
+      }
+      if items.count > 1 && totalBytes > 0 {
+        lines.append("Total (\(items.count) items)\t\(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))\t\t")
+      }
+      let pb = NSPasteboard.general; pb.clearContents()
+      pb.setString(lines.joined(separator: "\n"), forType: .string)
+      self.showToast("Copied details for \(items.count) item\(items.count == 1 ? "" : "s")")
+    }
+  }
+  func copySelectionShellPaths() {
+    withSelectedItems {items in
+      let quoted = items.map { "'" + $0.path.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
+      let pb = NSPasteboard.general; pb.clearContents()
+      pb.setString(quoted, forType: .string)
+      self.showToast("Copied \(items.count) shell path\(items.count == 1 ? "" : "s")")
+    }
+  }
+  func copySelectionMarkdownLinks() {
+    withSelectedItems {items in
+      let links = items.map { "[\($0.name)](\($0.url.absoluteString))" }.joined(separator: "\n")
+      let pb = NSPasteboard.general; pb.clearContents()
+      pb.setString(links, forType: .string)
+      self.showToast("Copied \(items.count) Markdown link\(items.count == 1 ? "" : "s")")
+    }
+  }
+  func copySelectionFiles() {
+    if selectedRows.count<=1,let item=currentItem {copyFile(item.path);return}
+    withSelectedItems {items in
+      let urls = items.map { NSURL(fileURLWithPath: $0.path) }
+      let pb = NSPasteboard.general; pb.clearContents()
+      pb.writeObjects(urls)
+      self.showToast("Copied \(items.count) files for Finder")
+    }
+  }
+  func trashSelection() {
+    if selectedRows.count<=1,let item=currentItem {trash(item.path);return}
+    withSelectedItems {items in
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = "Move \(items.count) selected items to Trash?"
+      alert.informativeText = "You can restore them from macOS Trash if needed."
+      alert.addButton(withTitle: "Move to Trash")
+      alert.addButton(withTitle: "Cancel")
+      guard alert.runModal() == .alertFirstButtonReturn else { return }
+      var d = self.opens
+      var trashed = 0
+      for it in items {
+        d.removeValue(forKey: it.path)
+        if (try? FileManager.default.trashItem(at: it.url, resultingItemURL: nil)) != nil { trashed += 1 }
+      }
+      self.saveOpens(d)
+      self.onQueryChange(self.query, force: true)
+      self.showToast("Moved \(trashed) item\(trashed == 1 ? "" : "s") to Trash")
+    }
   }
   func filterSelectionTypes() {
     withSelectedItems {items in
@@ -1828,10 +1941,14 @@ final class Model: ObservableObject {
       ActItem(title: "Quick Look Preview", hint: "Space / ⌘Y") { m, _ in m.performSelected(.preview) },
       ActItem(title: "Focus Search", hint: "⌘F") {m,_ in m.focusSearch(selectAll:true)},
       ActItem(title:isPinned ? "Remove from favorites" : "Add to favorites",hint:"⌘P") {m,p in m.togglePin(p)},
-      ActItem(title: "Copy Path", hint: "⌘C") { m, _ in m.copySelectionPaths() },
-      ActItem(title: "Copy Name", hint: "⌘⇧C") { m, p in m.copyName(p) },
-      ActItem(title: "Copy File", hint: "⌘⌥C") { m, p in m.copyFile(p) },
-      ActItem(title: "Copy Contents", hint: "⌘⌥⇧C") { m, p in m.copyContents(p) },
+      ActItem(title: "Copy Path(s)", hint: "⌘C") { m, _ in m.copySelectionPaths() },
+      ActItem(title: "Copy Name(s)", hint: "⌘⇧C") { m, _ in m.copySelectionNames() },
+      ActItem(title: "Copy Details (Name · Size · Date · Path)", hint: "⌘⌥⇧C") { m, _ in m.copySelectionDetails() },
+      ActItem(title: "Copy Quoted Shell Paths", hint: "") { m, _ in m.copySelectionShellPaths() },
+      ActItem(title: "Copy as Markdown Links", hint: "") { m, _ in m.copySelectionMarkdownLinks() },
+      ActItem(title: "Copy File(s) for Finder", hint: "⌘⌥C") { m, _ in m.copySelectionFiles() },
+      ActItem(title: "Copy Contents", hint: "") { m, p in m.copyContents(p) },
+      ActItem(title: "Select All Results", hint: "⌘⌥A") { m, _ in m.selectAllResults() },
       ActItem(title: "Duplicate", hint: "") { m, p in m.duplicate(p) },
       ActItem(title: "Compress", hint: "") { m, p in m.compress(p) },
       ActItem(title: "Share…", hint: "") { m, p in m.share(p) },
@@ -2422,6 +2539,16 @@ struct SearchView: View {
           HStack(spacing: 6) {
             ProgressView().controlSize(.mini)
             Text(m.backgroundSyncNote).font(.system(size: 10)).foregroundStyle(palette.muted).lineLimit(1)
+          }
+        }
+        else if m.selectedRows.count > 1 {
+          HStack(spacing: 6) {
+            Text(m.selectedSummaryText).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(palette.selection)
+            Button("Copy Paths") { m.copySelectionPaths() }.buttonStyle(.plain).font(.system(size: 10)).padding(.horizontal, 5).padding(.vertical, 1).background(palette.paper).cornerRadius(4)
+            Button("Copy Details") { m.copySelectionDetails() }.buttonStyle(.plain).font(.system(size: 10)).padding(.horizontal, 5).padding(.vertical, 1).background(palette.paper).cornerRadius(4)
+            Button("Copy Files") { m.copySelectionFiles() }.buttonStyle(.plain).font(.system(size: 10)).padding(.horizontal, 5).padding(.vertical, 1).background(palette.paper).cornerRadius(4)
+            Button("Open") { m.openSelection() }.buttonStyle(.plain).font(.system(size: 10)).padding(.horizontal, 5).padding(.vertical, 1).background(palette.paper).cornerRadius(4)
+            Button { m.clearMultiSelection() } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 10)).foregroundStyle(palette.muted) }.buttonStyle(.plain).help("Clear multi-selection")
           }
         }
         else if let hint=m.inputHint {
@@ -3049,8 +3176,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     editMenu.addItem(.separator())
     editMenu.addItem(menuAction("Copy Selected Path(s)", #selector(menuCopyPaths), "c", modifiers: [.command, .option], target: self))
-    editMenu.addItem(menuAction("Copy Selected Name", #selector(menuCopyName), "c", modifiers: [.command, .shift], target: self))
+    editMenu.addItem(menuAction("Copy Selected Name(s)", #selector(menuCopyName), "c", modifiers: [.command, .shift], target: self))
+    editMenu.addItem(menuAction("Copy Details (Name · Size · Date · Path)", #selector(menuCopyDetails), "c", modifiers: [.command, .option, .shift], target: self))
+    editMenu.addItem(menuAction("Copy Quoted Shell Paths", #selector(menuCopyShellPaths), "", target: self))
+    editMenu.addItem(menuAction("Copy as Markdown Links", #selector(menuCopyMarkdown), "", target: self))
+    editMenu.addItem(menuAction("Copy File(s) for Finder", #selector(menuCopyFiles), "", target: self))
     editMenu.addItem(.separator())
+    editMenu.addItem(menuAction("Select All Results", #selector(menuSelectAllResults), "a", modifiers: [.command, .option], target: self))
     editMenu.addItem(menuAction("Focus Search", #selector(menuFocusSearch), "f", target: self))
     editMenu.addItem(menuAction("Search in Selected Folder", #selector(menuSearchInFolder), "f", modifiers: [.command, .option], target: self))
     editItem.submenu = editMenu; menu.addItem(editItem)
@@ -3256,7 +3388,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   @objc func menuOpenTerminal() { if let p = model.currentItem?.path { model.openTerminal(p) } }
   @objc func menuCloseWindow() { panel?.orderOut(nil) }
   @objc func menuCopyPaths() { model.copySelectionPaths() }
-  @objc func menuCopyName() { if let p = model.currentItem?.path { model.copyName(p) } }
+  @objc func menuCopyName() { model.copySelectionNames() }
+  @objc func menuCopyDetails() { model.copySelectionDetails() }
+  @objc func menuCopyShellPaths() { model.copySelectionShellPaths() }
+  @objc func menuCopyMarkdown() { model.copySelectionMarkdownLinks() }
+  @objc func menuCopyFiles() { model.copySelectionFiles() }
+  @objc func menuSelectAllResults() { model.selectAllResults() }
   @objc func menuFocusSearch() { showPanel(); model.focusSearch(selectAll: true) }
   @objc func menuSearchInFolder() { model.performSelected(.folder) }
   @objc func menuToggleDetail() { model.showDetail.toggle() }

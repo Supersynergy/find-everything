@@ -38,6 +38,12 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
   func openSelectionFolder() {lastAction="folder"}
   func revealSelection() {lastAction="reveal"}
   func copySelectionPaths() {lastAction="paths"}
+  func copySelectionNames() {lastAction="names"}
+  func copySelectionDetails() {lastAction="details"}
+  func copySelectionShellPaths() {lastAction="shell"}
+  func copySelectionMarkdownLinks() {lastAction="markdown"}
+  func copySelectionFiles() {lastAction="files"}
+  func trashSelection() {lastAction="trash-multi"}
   func filterSelectionTypes() {lastAction="types"}
   func searchInFolder(_ path:String) {lastFolder=path}
   func deindexFolder(_ path:String?=nil) {lastDeindexed=path ?? ""}
@@ -90,7 +96,7 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
     let right=mouseEvent(.rightMouseDown,table:table,window:window,row:2,flags:[])
     guard let menu=table.menu(for:right) else {fatalError("Missing result context menu")}
     let titles=menu.items.map(\.title)
-    for title in ["Open 2 Selected Files","Open With","Quick Look","Open Containing Folder","Show in Finder","Copy Paths","Filter by Selected File Types"] {
+    for title in ["Open 2 Selected Files","Open With","Quick Look","Open Containing Folder","Show in Finder","Copy Paths","Copy Names","Copy Details (Name · Size · Date · Path)","Copy Shell Paths","Copy Markdown Links","Copy 2 Files (for Finder)","Filter by Selected File Types","Move 2 Items to Trash"] {
       precondition(titles.contains(title),"Missing context action \(title)")
     }
     guard let copy=menu.items.first(where:{$0.title=="Copy Paths"}),let action=copy.action else {fatalError("Copy paths action missing")}
