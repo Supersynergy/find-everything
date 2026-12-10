@@ -49,6 +49,8 @@ private final class ResultTableView:NSTableView {
   var menuForRow:((Int)->NSMenu?)?
   var beginMouseSelection:((Int)->Bool)?
   var drillIntoFolder:((Int)->Bool)?
+  var shiftSelectRow:((Int)->Bool)?
+  var cmdToggleRow:((Int)->Bool)?
   override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
   override func mouseDown(with event:NSEvent) {
     if let window, window.isVisible {
@@ -59,6 +61,8 @@ private final class ResultTableView:NSTableView {
     if row>=0,beginMouseSelection?(row)==false {return}
     let mods=event.modifierFlags.intersection([.command,.shift,.control,.option])
     if row>=0,event.clickCount==1,mods==[.option],drillIntoFolder?(row)==true {return}
+    if row>=0,event.clickCount==1,mods==[.shift],shiftSelectRow?(row)==true {return}
+    if row>=0,event.clickCount==1,mods==[.command],cmdToggleRow?(row)==true {return}
     super.mouseDown(with:event)
   }
   override func menu(for event:NSEvent) -> NSMenu? {
@@ -96,6 +100,18 @@ struct VirtualResultTable: NSViewRepresentable {
       guard coordinator.parent.m.canInteractWithResults,let item=coordinator.parent.m.cachedResult(at:global) else {return false}
       coordinator.parent.m.selectRows(IndexSet(integer:global),lead:global)
       coordinator.parent.m.searchInFolder(item.path)
+      return true
+    }
+    table.shiftSelectRow = {[weak coordinator=context.coordinator, weak table] row in
+      guard let coordinator, let table, coordinator.parent.m.canInteractWithResults else {return false}
+      coordinator.parent.m.selectRange(to: coordinator.window.global(row))
+      coordinator.syncSelectionImmediately(table)
+      return true
+    }
+    table.cmdToggleRow = {[weak coordinator=context.coordinator, weak table] row in
+      guard let coordinator, let table, coordinator.parent.m.canInteractWithResults else {return false}
+      coordinator.parent.m.toggleSelection(at: coordinator.window.global(row))
+      coordinator.syncSelectionImmediately(table)
       return true
     }
     table.setAccessibilityLabel("All search results")
@@ -212,6 +228,30 @@ struct VirtualResultTable: NSViewRepresentable {
     private func visibleSelection()->IndexSet {
       IndexSet(parent.m.selectedRows.intersection(IndexSet(integersIn:window.offset..<(window.offset+window.count))).map{window.local($0)})
     }
+    func syncSelectionImmediately(_ table:NSTableView) {
+      let wasUpdating = updating
+      updating = true; defer { updating = wasUpdating }
+      let oldSelection = selection
+      selection = parent.m.selectedRows
+      selected = parent.m.selected
+      let valid = visibleSelection()
+      if table.selectedRowIndexes != valid { table.selectRowIndexes(valid, byExtendingSelection: false) }
+      if let scroll = surface?.scroll {
+        let visible = table.rows(in: scroll.contentView.bounds)
+        if visible.location != NSNotFound, visible.length > 0 {
+          let visibleLocal = IndexSet(integersIn: visible.location..<min(window.count, NSMaxRange(visible)))
+          let changedGlobal = oldSelection.symmetricDifference(selection)
+          var changedLocal = IndexSet()
+          for g in changedGlobal {
+            let l = window.local(g)
+            if visibleLocal.contains(l) { changedLocal.insert(l) }
+          }
+          if !changedLocal.isEmpty {
+            table.reloadData(forRowIndexes: changedLocal, columnIndexes: IndexSet(integer: 0))
+          }
+        }
+      }
+    }
     @objc private func moveGlobalScroller(_ sender:NSScroller) {
       guard let scroll=surface?.scroll,let table=scroll.documentView as? NSTableView,window.total>0,!updating else {return}
       let visible=visibleRows(scroll,table)
@@ -251,12 +291,28 @@ struct VirtualResultTable: NSViewRepresentable {
       if identity != model.resultIdentity || shifted {
         identity = model.resultIdentity; table.reloadData(); scroll.contentView.scroll(to: .zero)
       } else if table.numberOfRows != window.count { table.noteNumberOfRowsChanged() }
-      if revision != model.virtualRevision || selected != model.selected || selection != model.selectedRows || display != model.display || pins != model.pinnedPaths {
+      let contentChanged = revision != model.virtualRevision || display != model.display || pins != model.pinnedPaths
+      let selectionChanged = selected != model.selected || selection != model.selectedRows
+      if contentChanged || selectionChanged {
+        let oldSelection = selection
         revision = model.virtualRevision
         selected=model.selected;selection=model.selectedRows;display=model.display;pins=model.pinnedPaths
         let visible = table.rows(in: scroll.contentView.bounds)
         if visible.location != NSNotFound, visible.length > 0 {
-          table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<min(window.count, NSMaxRange(visible))), columnIndexes: IndexSet(integer: 0))
+          let visibleLocal = IndexSet(integersIn: visible.location..<min(window.count, NSMaxRange(visible)))
+          if contentChanged {
+            table.reloadData(forRowIndexes: visibleLocal, columnIndexes: IndexSet(integer: 0))
+          } else {
+            let changedGlobal = oldSelection.symmetricDifference(selection)
+            var changedLocal = IndexSet()
+            for g in changedGlobal {
+              let l = window.local(g)
+              if visibleLocal.contains(l) { changedLocal.insert(l) }
+            }
+            if !changedLocal.isEmpty {
+              table.reloadData(forRowIndexes: changedLocal, columnIndexes: IndexSet(integer: 0))
+            }
+          }
         }
       }
       let valid=visibleSelection()

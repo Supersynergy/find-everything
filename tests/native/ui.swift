@@ -32,6 +32,15 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
   var viewport=0..<0
   func requestResults(_ range:Range<Int>) {viewport=range}
   func selectRows(_ rows:IndexSet,lead:Int) {selectedRows=rows;selected=lead}
+  func selectRange(to row:Int) {
+    let lo=min(selected,row),hi=max(selected,row)
+    selectedRows=IndexSet(integersIn:lo...hi);selected=row
+  }
+  func toggleSelection(at row:Int) {
+    if selectedRows.contains(row) {if selectedRows.count>1 {selectedRows.remove(row)}}
+    else {selectedRows.insert(row)}
+    selected=row
+  }
   func openSelection(with application:URL?=nil) {lastAction="open"}
   func chooseApplicationForSelection() {lastAction="choose"}
   func performSelected(_ action:SelectedQuickAction) {lastAction="preview"}
@@ -91,8 +100,14 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
     precondition(ResultIcons.icon(for:"/Volumes/Offline/dirA",directory:true) === ResultIcons.icon(for:"/Volumes/Offline/dirB",directory:true),"Folder icons must share one cached instance")
     table.selectRowIndexes(IndexSet(integer:1),byExtendingSelection:false)
     precondition(model.selectedRows==IndexSet(integer:1),"Table selection must reach the model")
-    table.selectRowIndexes(IndexSet(integer:2),byExtendingSelection:true)
-    precondition(model.selectedRows==IndexSet([1,2]),"Extended selection must keep both rows")
+    let shiftClick=mouseEvent(.leftMouseDown,table:table,window:window,row:2,flags:[.shift])
+    table.mouseDown(with:shiftClick)
+    precondition(model.selectedRows==IndexSet([1,2]),"Shift-click must immediately select range without drag delay")
+    let cmdClick=mouseEvent(.leftMouseDown,table:table,window:window,row:0,flags:[.command])
+    table.mouseDown(with:cmdClick)
+    precondition(model.selectedRows==IndexSet([0,1,2]),"Command-click must immediately toggle row")
+    table.mouseDown(with:cmdClick)
+    precondition(model.selectedRows==IndexSet([1,2]),"Second command-click must immediately deselect row")
     let right=mouseEvent(.rightMouseDown,table:table,window:window,row:2,flags:[])
     guard let menu=table.menu(for:right) else {fatalError("Missing result context menu")}
     let titles=menu.items.map(\.title)
@@ -110,8 +125,9 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
     precondition(app.sendAction(doubleAction,to:table.target,from:table) && model.lastAction=="open")
     model.lastAction="";model.canInteractWithResults=false
     precondition(table.menu(for:other)==nil)
+    let beforeStale=model.focusCount
     table.mouseDown(with:down)
-    precondition(model.focusCount==1,"Stale results must not accept clicks")
+    precondition(model.focusCount==beforeStale,"Stale results must not accept clicks")
     precondition(app.sendAction(doubleAction,to:table.target,from:table) && model.lastAction.isEmpty,"Stale results must not open")
     model.canInteractWithResults=true;model.resultCount=68_903_790
     model.selected=68_903_789;model.selectedRows=IndexSet(integer:model.selected);model.keyboardSelection += 1

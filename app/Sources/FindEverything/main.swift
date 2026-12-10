@@ -214,17 +214,48 @@ final class Model: ObservableObject {
   func beginMouseSelection(_ row:Int) -> Bool {
     guard canInteractWithResults else {return false}
     selectionWasExplicit=true
+    if actionError != nil {actionError=nil}
     if selectionNeedsConfirmation {selectRows(IndexSet(integer:row),lead:row)} else {focusResults()}
     return true
+  }
+  func selectRange(to row:Int) {
+    guard canInteractWithResults, resultCount > 0 else {return}
+    let target = max(0, min(row, resultCount - 1))
+    let anchor = max(0, min(selectionAnchor, resultCount - 1))
+    focusResults(); selectionNeedsConfirmation = false; selectionWasExplicit = true; actionError = nil
+    pendingEnd = false; pendingEndAction = nil; pendingQuickAction = nil
+    selectedRows = ResultSelection.range(anchor: anchor, through: target, count: resultCount)
+    selected = target
+    requestResults(target..<(target + 1))
+    recordInteraction("nav", trigger: "click")
+    resumeDeferredSelectionRefresh()
+  }
+  func toggleSelection(at row:Int) {
+    guard canInteractWithResults, resultCount > 0 else {return}
+    let target = max(0, min(row, resultCount - 1))
+    focusResults(); selectionNeedsConfirmation = false; selectionWasExplicit = true; actionError = nil
+    pendingEnd = false; pendingEndAction = nil; pendingQuickAction = nil
+    var next = selectedRows
+    if next.contains(target) {
+      if next.count > 1 { next.remove(target) }
+    } else {
+      next.insert(target)
+    }
+    selectedRows = ResultSelection.bounded(next, count: resultCount)
+    selected = selectedRows.contains(target) ? target : (selectedRows.last ?? 0)
+    selectionAnchor = selected
+    requestResults(selected..<(selected + 1))
+    recordInteraction("nav", trigger: "click")
+    resumeDeferredSelectionRefresh()
   }
   func selectRows(_ rows:IndexSet,lead:Int) {
     guard canInteractWithResults else {return}
     let valid=ResultSelection.bounded(rows,count:resultCount)
     guard !valid.isEmpty else {return}
-    focusResults();selectionNeedsConfirmation=false;selectionWasExplicit=true;pendingEnd=false;pendingEndAction=nil;pendingQuickAction=nil
+    focusResults();selectionNeedsConfirmation=false;selectionWasExplicit=true;actionError=nil;pendingEnd=false;pendingEndAction=nil;pendingQuickAction=nil
     selectedRows=valid
     selected=valid.contains(lead) ? lead : (valid.last ?? 0)
-    selectionAnchor=selected
+    if valid.count <= 1 || !valid.contains(selectionAnchor) { selectionAnchor = selected }
     requestResults(selected..<(selected+1))
     recordInteraction("nav",trigger:"click")
     resumeDeferredSelectionRefresh()
@@ -693,7 +724,7 @@ final class Model: ObservableObject {
     selectedRows=selectionNeedsConfirmation ? IndexSet() : (resultCount>0 ? IndexSet(integer:selected) : IndexSet())
     selectionAnchor=selected
     let initialSelection=selectedRows,initialLead=selected
-    let requestedOffset = preserveSelection ? VirtualResults<FEItem>.offset(for:wantedResults.lowerBound) : 0
+    let requestedOffset = preserveSelection ? VirtualResults<FEItem>.offset(for: hadSelection ? selected : wantedResults.lowerBound) : 0
     let requestedLimit = VirtualResults<FEItem>.pageSize
     searchGeneration += 1
     let generation = searchGeneration
