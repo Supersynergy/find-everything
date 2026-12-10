@@ -1,3 +1,7 @@
+## Unreleased
+
+- Add a covering `file_ext` expression index on `files` so `type:audio`, `type:video`, `ext:pdf`, `type:image`, and `type:doc` return exact totals across 18M+ files in milliseconds instead of timing out at `1000+` preview results; expand `TYPE_MACROS` with additional audio, video, document, and image extensions (`m4b`, `mid`, `midi`, `alac`, `amr`, `weba`, `oga`, `mp2`, `ac3`, `mka`, `wv`, `ape`, `dsf`, `dff`, `ogv`, `3gp`, `mts`, `m2ts`, `mpeg`, `mpg`, `vob`, `mxf`, `xlsx`, `pptx`, `csv`, `numbers`, `key`, `heif`, `avif`, `jxl`, `psd`, `raw`, `dng`).
+
 ## 0.3.55
 
 - Fix first-mouse clicking, window activation, and focus preservation when clicking into the search input or results table from another app; disable background-drag interception in window mode, keep startup-cached and preview rows immediately clickable, and add `⌥`-click row folder drill-down plus interactive folder path breadcrumbs.

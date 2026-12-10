@@ -21,6 +21,8 @@ export function searchByteBudget(freeBytes:number,currentBytes=0):number {
   return Math.min(SEARCH_DISK_LIMIT_BYTES,Math.floor(currentBytes+freeBytes-INDEX_FREE_RESERVE_BYTES));
 }
 const FULL="d.path || f.name || CASE WHEN f.slash=1 THEN '/' ELSE '' END";
+const EXT_EXPR="CASE WHEN instr(nameKey,'.')=0 THEN '' ELSE substr(nameKey,length(rtrim(nameKey,replace(nameKey,'.','')))+1) END";
+const FILE_EXT_EXPR="CASE WHEN instr(f.nameKey,'.')=0 THEN '' ELSE substr(f.nameKey,length(rtrim(f.nameKey,replace(f.nameKey,'.','')))+1) END";
 type RowSet={table:string;count:number};
 const connections=new Map<string,{db:Database;stamp:string;inode:number;revision:string;observedRevision:string;propertiesRevision:string;fileStamp:string;directoryCounts:Map<string,number>;counts:Map<string,{total:number;known:number;matched:number;properties?:boolean}>;sets:Map<string,RowSet|null>;seeds:Map<string,boolean>;apps:{id:number;nameKey:string}[]|undefined;sequence:number;directories:number;rows:number}>();
 let propertyConnection:{index:string;stamp:string;db:Database}|undefined;
@@ -91,8 +93,9 @@ function inserter(db:Database) {
 }
 
 function orderedIndexes(db:Database) {
-  db.exec('CREATE INDEX IF NOT EXISTS directory_names ON directories(pathKey,id); CREATE INDEX IF NOT EXISTS parent_names ON files(parent,nameKey,id);');
+  db.exec(`CREATE INDEX IF NOT EXISTS directory_names ON directories(pathKey,id); CREATE INDEX IF NOT EXISTS parent_names ON files(parent,nameKey,id); CREATE INDEX IF NOT EXISTS file_ext ON files(${EXT_EXPR},id);`);
   setMeta(db,'ordered',1);
+  setMeta(db,'extIndexed',1);
   if(getMeta(db,'rowCountVersion')!=='1'){setMeta(db,'indexedRows',db.query('SELECT count(*) AS n FROM files').get().n);setMeta(db,'rowCountVersion',1);}
 }
 
@@ -123,7 +126,7 @@ async function prepareSnapshot(index:string,seconds:number,maxRows:number) {
   let ready:Database|undefined;
   try{ready=openReady(index,true);}catch(e){if(!damagedCache(e))throw e;}
   if(ready){
-    if(getMeta(ready,'ordered')!=='1'||getMeta(ready,'rowCountVersion')!=='1'){const release=acquireLock(file+'.lock');let db:Database|undefined;try{closeCached(index);db=new Database(file);tune(db);orderedIndexes(db);}finally{try{db?.close();}finally{release();}}}
+    if(getMeta(ready,'ordered')!=='1'||getMeta(ready,'extIndexed')!=='1'||getMeta(ready,'rowCountVersion')!=='1'){const release=acquireLock(file+'.lock');let db:Database|undefined;try{closeCached(index);db=new Database(file);tune(db);orderedIndexes(db);}finally{try{db?.close();}finally{release();}}}
     return {...searchIndexStatus(index),reused:true};
   }
   const release=acquireLock(file+'.lock'),stage=file+'.building';let db:Database|undefined;
@@ -489,8 +492,20 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
   const seededNames=!!nameSeed&&seed('names_fts',nameSeed);
   if(seededNames){parts.push('f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?)');args.push(nameSeed);}
   for(const group of groups)parts.push('('+group.map(t=>{let test=literal(t,undefined,seededNames);if(pq.wholeWord)test+=' AND '+word(t,nameText(pq,t)?'f.name':FULL,pq.matchCase??smartCase(t));return '('+test+')';}).join(' OR ')+')');
+  const hasExtIndex=getMeta(db,'extIndexed')==='1';
   const addConstraint=(c:ParsedQuery['constraints'][number])=>{
-    if(c.suffixes){const seeded=parts.some(p=>p.includes('names_fts')||p.includes('directories_fts'));const suffixes=c.suffixes.map(s=>{let pre='';const quoted='"'+s.replace(/"/g,'""')+'"';if(!seeded&&[...s].length>=3&&seed('names_fts',quoted)){args.push(quoted);pre='f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND ';}args.push('*'+s);return '('+pre+'f.nameKey GLOB ?)';});parts.push('('+suffixes.join(' OR ')+')');}
+    if(c.suffixes){
+      const simpleExts=hasExtIndex&&c.suffixes.length>0&&c.suffixes.every(s=>s.startsWith('.')&&!s.slice(1).includes('.'));
+      if(simpleExts){
+        const exts=[...new Set(c.suffixes.map(s=>s.slice(1).toLowerCase()))];
+        args.push(...exts);
+        parts.push(exts.length===1?`(${FILE_EXT_EXPR})=?`:`(${FILE_EXT_EXPR}) IN (${exts.map(()=>'?').join(',')})`);
+      }else{
+        const seeded=parts.some(p=>p.includes('names_fts')||p.includes('directories_fts'));
+        const suffixes=c.suffixes.map(s=>{let pre='';const quoted='"'+s.replace(/"/g,'""')+'"';if(!seeded&&[...s].length>=3&&seed('names_fts',quoted)){args.push(quoted);pre='f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND ';}args.push('*'+s);return '('+pre+'f.nameKey GLOB ?)';});
+        parts.push('('+suffixes.join(' OR ')+')');
+      }
+    }
     else if(c.literal!==undefined){
       let test:string;
       if(c.field==='folder'){
@@ -631,7 +646,7 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   if(!coverage&&!preview&&durableKey){coverage=readExactCounts(index,durableKey);if(coverage){if(context.counts.size>=512)context.counts.delete(context.counts.keys().next().value!);context.counts.set(countKey,coverage);}}
   if(!coverage&&!preview){
     const value={total:total(),known:0};
-    const broadCount=value.total>Math.max(10000,Math.floor(context.rows/20))&&!/names_fts|directories_fts/.test(countFrom);
+    const broadCount=value.total>Math.max(10000,Math.floor(context.rows/20))&&!/names_fts|directories_fts|rtrim\(f\.nameKey/.test(countFrom);
     const knownFrom=broadCount?countFrom.replace(' FROM files f',` FROM files f INDEXED BY ${usesSize?'file_size':'file_modified'}`):countFrom;
     value.known=known==='1'?value.total:db.query(`SELECT count(*) AS n${knownFrom} AND ${known}`).get(...plan.args).n;
     coverage={...value,matched:filters.length?db.query('SELECT count(*) AS n'+filtered).get(...args).n:value.total,properties:usesSize||usesDate};
@@ -652,7 +667,7 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   const indexes:Record<string,string>={name:'file_names','name-desc':'file_names',big:'file_size',small:'file_size',new:'file_modified',old:'file_modified'};
   const pathOrder=pq.sort==='path'||pq.sort==='path-desc';
   let pageFrom=filtered;
-  const broad=preview?!/names_fts|directories_fts/.test(plan.sql)&&!pq.sizeFilter&&!pq.dmFilter:matched>Math.max(10000,context.rows/20);
+  const broad=preview?!/names_fts|directories_fts|rtrim\(f\.nameKey/.test(plan.sql)&&!pq.sizeFilter&&!pq.dmFilter:matched>Math.max(10000,context.rows/20)&&!(/rtrim\(f\.nameKey/.test(plan.sql)&&matched<500000);
   if(pathOrder&&getMeta(db,'ordered')==='1'&&broad)pageFrom=filtered.replace(' FROM files f JOIN directories d ON d.id=f.parent',' FROM directories d INDEXED BY directory_names CROSS JOIN files f INDEXED BY parent_names ON f.parent=d.id');
   else if(broad){const indexName=indexes[pq.sort||'name'];if(indexName)pageFrom=filtered.replace(' FROM files f JOIN directories d ON d.id=f.parent',` FROM files f INDEXED BY ${indexName} CROSS JOIN directories d ON d.id=f.parent`);}
   let rows:any[];

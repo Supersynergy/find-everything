@@ -458,10 +458,10 @@ const IN_ALIASES: Record<string, string> = {
   apps: "Applications", projects: "Projects",
 };
 const TYPE_MACROS: Record<string, string> = {
-  doc: "txt|md|pdf|rtf|odt|doc|docx|pages|tex|epub",
-  image: "png|jpe?g|gif|webp|svg|heic|tiff?|bmp|ico",
-  video: "mp4|m4v|mov|mkv|avi|webm|wmv|flv",
-  audio: "mp3|wav|aac|flac|m4a|ogg|opus|aiff?|caf|wma",
+  doc: "txt|md|pdf|rtf|odt|doc|docx|pages|tex|epub|xlsx?|pptx?|csv|numbers|key|ods|odp",
+  image: "png|jpe?g|gif|webp|svg|heic|heif|avif|jxl|tiff?|bmp|ico|psd|raw|cr2|nef|arw|dng",
+  video: "mp4|m4v|mov|mkv|avi|webm|wmv|flv|ogv|3gp|mts|m2ts|mpeg|mpg|vob|mxf",
+  audio: "mp3|wav|aac|flac|m4a|m4b|ogg|oga|opus|aiff?|caf|wma|mid|midi|alac|amr|weba|mp2|ac3|mka|wv|ape|dsf|dff",
   zip: "zip|tar|tgz|gz|bz2|xz|rar|7z",
   code: "py|js|ts|tsx|jsx|swift|rs|go|c|h|cpp|cc|mm|m|java|kt|rb|sh|zsh|pl|lua|sql|html|css|json|ya?ml|toml|xml",
   app: "app|dmg|pkg",
