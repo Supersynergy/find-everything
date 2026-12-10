@@ -18,7 +18,7 @@ function check(ok: unknown, message: string): asserts ok { if (!ok) throw new Er
 
 const version = (JSON.parse(read("package.json")) as { version: string }).version;
 const manifest = JSON.parse(read("release-artifacts/release.json")) as Manifest;
-check(version === '0.3.57' && manifest.version === version && manifest.tag === `v${version}`, "Version/tag mismatch");
+check(version === '0.3.58' && manifest.version === version && manifest.tag === `v${version}`, "Version/tag mismatch");
 check(manifest.preview === false && manifest.notarized === false && manifest.architecture === "arm64", "Expected a regular arm64 release with accurate notarization metadata");
 check(read("src/services.ts").includes(`export const VERSION = "${version}"`), "CLI source version mismatch");
 check(read("app/bundle-app.sh").split(`<string>${version}</string>`).length === 3, "Native bundle version mismatch");

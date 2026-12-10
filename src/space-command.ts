@@ -1,7 +1,9 @@
 import {scanSpace,spaceBytes,volumeInfo,type Entry,type ScanOptions} from './space-scan';
 import {compareSpace} from './space-compare';
+import {analyzeIndexedSpace,type IndexedAnalyzeOptions} from './space-indexed';
 
 const topics={
+  analyze:'Instant index-backed storage dashboard: folders, largest, bloat/caches, verified duplicates, categories & stale files.',
   compare:'Compare two JSON tree reports of the same folder; no new scan.',
   tree:'Summarize a folder as a size-sorted tree. Depth affects display only.',
   top:'List the largest files (or folders with --type directory).',
@@ -75,6 +77,35 @@ export async function runSpace(argv:string[],write:(text:string)=>void=console.l
   if(!topic||topic==='help'||topic==='--help'||topic==='-h'){write(spaceHelp(topic==='help'?args[0]:undefined));return;}
   if(!isMode(topic))throw Error('Unknown space command: '+topic+'; use fe help space');
   if(args.length===1&&['-h','--help'].includes(args[0])){write(spaceHelp(topic));return;}
+  if(topic==='analyze'){
+    let targetRoot:string|undefined,scope:string|undefined,json=false;
+    let mode:IndexedAnalyzeOptions['mode']='overview';
+    let minDupBytes:number|undefined,readBudgetBytes:number|undefined,staleDays:number|undefined;
+    for(let i=0;i<args.length;i++){
+      const a=args[i];
+      if(!a.startsWith('-')){if(targetRoot!==undefined)throw Error('Supply exactly one folder');targetRoot=a;continue;}
+      const val=()=>{const v=args[++i];if(v===undefined||v.startsWith('--'))throw Error('Missing value for '+a);return v;};
+      if(a==='--json')json=true;
+      else if(a==='--scope'||a==='--index')scope=val();
+      else if(a==='--mode'){const v=val();if(!['overview','folders','largest','bloat','duplicates','types','stale'].includes(v))throw Error('Invalid analyze mode');mode=v as IndexedAnalyzeOptions['mode'];}
+      else if(a==='--min-size')minDupBytes=parseSpaceSize(val());
+      else if(a==='--read-budget')readBudgetBytes=parseSpaceSize(val());
+      else if(a==='--stale-days')staleDays=integer(val(),a,1,3650);
+      else throw Error('Unknown space analyze option: '+a);
+    }
+    if(!targetRoot)throw Error('Supply an explicit path; e.g. fe space analyze ~ --json');
+    const report=await analyzeIndexedSpace(targetRoot,{scope,mode,minDupBytes,readBudgetBytes,staleDays});
+    if(json){write(JSON.stringify(report));return;}
+    write([
+      `Storage Analysis (${report.indexName} index · ${report.elapsedMs} ms): ${safe(report.root)}`,
+      `Total: ${bytes(report.summary.totalBytes)} · Bloat/Caches: ${bytes(report.summary.bloatBytes)} · Verified Duplicates: ${bytes(report.summary.duplicateWasteBytes)} (${report.summary.duplicateGroups} groups) · Stale (>${report.staleDays}d): ${bytes(report.summary.staleBytes)}`,
+      '',
+      'Top Folders:',
+      ...report.folders.slice(0,12).map(f=>`  ${bytes(f.bytes).padStart(9)}  ${(f.share*100).toFixed(1).padStart(5)}%  ${safe(f.name)}${f.isDir?'/':''}`),
+      ...(report.bloat.length?['','Reclaimable Bloat & Caches:',...report.bloat.slice(0,10).map(b=>`  ${bytes(b.bytes).padStart(9)}  [${b.safety}]  ${safe(b.title)}  (${safe(b.path)})`)]:[]),
+    ].join('\n'));
+    return;
+  }
   if(topic==='compare'){
     const paths=args.filter(a=>a!=='--json');
     if(paths.length!==2||paths.some(a=>a.startsWith('-')))throw Error(spaceHelp('compare'));

@@ -443,10 +443,10 @@ export interface ParsedQuery {
   match?:'names'|'contents'|'paths';
   contentCandidates?:string[]; // Internal, bounded document matches for the name/content union.
   fuzzy: string[]; // fzf filter terms ('exact, a|b, plain)
-  constraints: { pattern: string; negate: boolean; literal?:string; field?:'name'|'folder'; prefix?:boolean; suffixes?:string[]; alternatives?:string[] }[];
+  constraints: { pattern: string; negate: boolean; literal?:string; field?:'name'|'folder'; prefix?:boolean; suffixes?:string[]; alternatives?:string[]; glob?:string }[];
   sort?: string;
   sizeFilter?: { op: string; bytes: number; maxBytes?:number };
-  dmFilter?: { days: number };
+  dmFilter?: { days: number; older?: boolean };
   favorites?:string[];
   omit?:Omission[];
 }
@@ -465,6 +465,7 @@ const TYPE_MACROS: Record<string, string> = {
   zip: "zip|tar|tgz|gz|bz2|tbz2|xz|txz|zst|zstd|lz4|lzma|br|rar|7z|cab|iso|img|sitx|ar|cpio|deb|rpm|jar|war|ear|apk|ipa|crx|xpi",
   code: "py|js|ts|tsx|jsx|mjs|cjs|swift|rs|go|c|h|cpp|cc|hpp|mm|m|java|kt|kts|rb|php|sh|zsh|bash|fish|pl|lua|sql|html|htm|css|scss|sass|less|json|jsonc|ya?ml|toml|xml|zig|nim|dart|ex|exs|vue|svelte|astro|graphql|proto|tf|dockerfile",
   app: "app|dmg|pkg|mpkg|prefpane|qlgenerator|appimage|ipa|apk",
+  model: "gguf|safetensors|onnx|pt|pth|ckpt|mlmodel|mlpackage|tflite|pb|h5|mlx",
 };
 const SIZE_UNITS: Record<string, number> = {
   b: 1, k: 1 << 10, kb: 1 << 10, m: 1 << 20, mb: 1 << 20,
@@ -578,7 +579,12 @@ export function parseQuery(q: string): ParsedQuery {
       }
       if (k === "name") {
         if(!v || v.includes('/'))throw new Error('Name filter needs a filename fragment without /');
-        pq.constraints.push({pattern:reEsc(v)+'[^/]*\\/?$',literal:v,field:'name',negate:false});
+        if (v.includes('*') || v.includes('?')) {
+          const rx = v.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]');
+          pq.constraints.push({ pattern: `/${rx}\\/?$`, glob: v.toLowerCase(), field: 'name', negate: false });
+        } else {
+          pq.constraints.push({pattern:reEsc(v)+'[^/]*\\/?$',literal:v,field:'name',negate:false});
+        }
         continue;
       }
       if (k === "type" || k === "is" || k === "kind") {
@@ -590,7 +596,7 @@ export function parseQuery(q: string): ParsedQuery {
           });
         } else if (lv === "hidden" || lv === "dot") {
           pq.constraints.push({ pattern: "/\\.",literal:'/.', negate: false });
-        } else throw new Error('Unknown file type; use audio, video, image, doc, code, zip, app or hidden');
+        } else throw new Error('Unknown file type; use audio, video, image, doc, code, zip, app, model or hidden');
         continue;
       }
       if (k === "sort") {
@@ -619,12 +625,24 @@ export function parseQuery(q: string): ParsedQuery {
       if (k === "dm" || k === "modified") {
         if (DM_DAYS[lv]) pq.dmFilter = { days: DM_DAYS[lv] };
         else {
-          const dm = lv.match(/^(?:<|in)?(\d+)d$/);
-          if (dm) pq.dmFilter = { days: parseInt(dm[1]) };
+          const dm = lv.match(/^(>|>=|<|<=|in)?(\d+)d$/);
+          if (dm) pq.dmFilter = { days: parseInt(dm[2]), older: dm[1] === ">" || dm[1] === ">=" };
           else throw new Error('Invalid modified-date filter');
         }
         continue;
       }
+    }
+    if ((tok.includes("*") || tok.includes("?")) && !tok.includes("|")) {
+      const hasSlash = tok.includes("/");
+      const rx = tok.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, hasSlash ? ".*" : "[^/]*").replace(/\?/g, "[^/]");
+      const globPat = (hasSlash ? "*" : "") + tok.toLowerCase();
+      pq.constraints.push({
+        pattern: hasSlash ? rx : `(?:^|/)${rx}\\/?$`,
+        glob: globPat,
+        field: hasSlash ? undefined : "name",
+        negate: false,
+      });
+      continue;
     }
     if (tok.includes("|")) {
       // a|b alternation: rg gets a regex stage, fzf keeps native `|`
@@ -790,8 +808,10 @@ export function applyPostFilters(paths: string[], pq: ParsedQuery): string[] {
   if (pq.sizeFilter)
     items = items.filter(i => matchesSize(i.size,pq.sizeFilter));
   if (pq.dmFilter)
-    items = items.filter(
-      (i) => Date.now() - i.mtime <= pq.dmFilter!.days * 86_400_000,
+    items = items.filter((i) =>
+      pq.dmFilter!.older
+        ? Date.now() - i.mtime >= pq.dmFilter!.days * 86_400_000
+        : Date.now() - i.mtime <= pq.dmFilter!.days * 86_400_000
     );
   if (pq.sort === "name" || pq.sort === 'name-desc') items.sort((a,b)=>(path.basename(a.p).toLowerCase().localeCompare(path.basename(b.p).toLowerCase())||a.p.localeCompare(b.p))*(pq.sort==='name-desc'?-1:1));
   else if(pq.sort==='type'||pq.sort==='type-desc')items.sort((a,b)=>(compare(extensionKey(a.p),extensionKey(b.p))||compare(path.basename(a.p).toLowerCase(),path.basename(b.p).toLowerCase())||compare(a.p,b.p))*(pq.sort==='type-desc'?-1:1));

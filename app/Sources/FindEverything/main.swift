@@ -1989,7 +1989,7 @@ final class Model: ObservableObject {
       },
       ActItem(title: "Toggle Details", hint: "⌘D") { m, _ in m.showDetail.toggle() },
       ActItem(title: "Switch Window / Popup", hint: "⌘⇧W") { m, _ in m.toggleWindowMode?() },
-      ActItem(title: "Storage Inspector…", hint: "") {m,_ in m.showStorageInspector=true},
+      ActItem(title: "Storage Inspector…", hint: "⌥⌘S") {m,_ in m.showStorageInspector=true},
       ActItem(title: "Index Media Properties", hint: "") { m, _ in m.enrich() },
       ActItem(title: "Copy Performance Diagnostics", hint: "") { m, _ in
         let payload: [String: Any] = ["events": m.interactionEvents, "lastSearchMs": m.lastMs,
@@ -2394,7 +2394,7 @@ struct SearchView: View {
             .accessibilityLabel("Search files and folders")
             .padding(.trailing, m.query.isEmpty ? 0 : 14)
             .overlay(alignment:.leading) {
-              if m.query.isEmpty { Text("Search files and folders…").font(.system(size:15)).foregroundStyle(palette.muted).allowsHitTesting(false).accessibilityHidden(true) }
+              if m.query.isEmpty { Text("Search files, wildcards (*, ?), or filters…").font(.system(size:15)).foregroundStyle(palette.muted).allowsHitTesting(false).accessibilityHidden(true) }
             }
             // Cancel button like NSSearchField: one click clears, Esc and ⌘Z
             // stay equivalent.
@@ -2489,9 +2489,12 @@ struct SearchView: View {
           .accessibilityLabel(m.windowMode ? "Switch to popup mode" : "Switch to window mode")
           .help("Switch window / popup · ⌘⇧W")
         Button {m.showStorageInspector=true} label:{Image(systemName:"internaldrive")}
-          .buttonStyle(.borderless).accessibilityLabel("Storage Inspector").help("Analyze disk usage in a folder")
+          .buttonStyle(.borderless).accessibilityLabel("Storage Inspector").help("Storage Inspector — Disk usage, duplicates & safe cleanup · ⌥⌘S")
           .sheet(isPresented:$m.showStorageInspector,onDismiss:{m.focusSearch()}) {
-            SpaceInspector(executable:m.fePath,initialRoot:m.storageRoot)
+            SpaceInspector(executable:m.fePath,initialRoot:m.storageRoot) { query in
+              m.query = query
+              m.onQueryChange(query, force: true)
+            }
           }
         Button { m.showOptions.toggle() } label: { Image(systemName: "gearshape") }
           .buttonStyle(.borderless).accessibilityLabel("Search options")
@@ -3228,7 +3231,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     viewMenu.addItem(menuAction("Favorites Only", #selector(menuToggleFavorites), "", target: self))
     viewMenu.addItem(.separator())
     viewMenu.addItem(menuAction("Refresh Results", #selector(menuRefreshResults), "r", target: self))
-    viewMenu.addItem(menuAction("Storage Inspector…", #selector(menuStorageInspector), "", target: self))
+    viewMenu.addItem(menuAction("Storage Inspector…", #selector(menuStorageInspector), "s", modifiers: [.command, .option], target: self))
+    viewMenu.addItem(.separator())
+    let presetsItem = NSMenuItem(title: "Smart Filter Presets", action: nil, keyEquivalent: "")
+    let presetsMenu = NSMenu(title: "Smart Filter Presets")
+    presetsMenu.addItem(menuAction("Largest Files (>100 MB)", #selector(menuPresetLargest), "", target: self))
+    presetsMenu.addItem(menuAction("Stale Files (>90 Days)", #selector(menuPresetStale), "", target: self))
+    presetsMenu.addItem(menuAction("AI Models (GGUF, SafeTensors, ONNX)", #selector(menuPresetModels), "", target: self))
+    presetsMenu.addItem(menuAction("Modified Today", #selector(menuPresetToday), "", target: self))
+    presetsMenu.addItem(menuAction("All PDFs (ext:pdf)", #selector(menuPresetPDFs), "", target: self))
+    presetsItem.submenu = presetsMenu
+    viewMenu.addItem(presetsItem)
     viewItem.submenu = viewMenu; menu.addItem(viewItem)
 
     // Index menu
@@ -3435,6 +3448,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   @objc func menuToggleFavorites() { model.setQueryOption("favorites", SearchQueryOptions.value("favorites", in: model.query) == "true" ? nil : "true") }
   @objc func menuRefreshResults() { model.refreshResults() }
   @objc func menuStorageInspector() { showPanel(); model.showStorageInspector = true }
+  @objc func menuPresetLargest() { showPanel(); model.query = "size:>100m sort:big"; model.onQueryChange(model.query, force: true) }
+  @objc func menuPresetStale() { showPanel(); model.query = "dm:>90d sort:big"; model.onQueryChange(model.query, force: true) }
+  @objc func menuPresetModels() { showPanel(); model.query = "type:model sort:big"; model.onQueryChange(model.query, force: true) }
+  @objc func menuPresetToday() { showPanel(); model.query = "dm:today sort:new"; model.onQueryChange(model.query, force: true) }
+  @objc func menuPresetPDFs() { showPanel(); model.query = "ext:pdf sort:new"; model.onQueryChange(model.query, force: true) }
   @objc func menuRebuild() { showPanel(); model.rebuild() }
   @objc func menuScopeHome() { showPanel(); model.selectScope(.home) }
   @objc func menuScopeDownloads() { showPanel(); model.selectScope(.downloads) }

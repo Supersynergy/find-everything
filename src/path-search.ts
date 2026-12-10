@@ -520,6 +520,19 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
       if(pq.wholeWord&&c.field!=='folder')test+=' AND '+word(c.literal,c.field==='name'||nameText(pq,c.literal)?'f.name':FULL,pq.matchCase??false);
       parts.push(c.negate?'NOT ('+test+')':'('+test+')');
     }
+    else if(c.glob!==undefined){
+      const pat=c.glob;
+      const chunks=pat.split(/[*?\/]+/).filter(s=>[...s].length>=3).sort((a,b)=>b.length-a.length);
+      let pre='';
+      if(chunks.length){
+        const quoted='"'+chunks[0].replace(/"/g,'""')+'"';
+        if(c.field==='name'&&seed('names_fts',quoted)){args.push(quoted);pre='f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND ';}
+      }
+      const target=c.field==='name'?'f.nameKey':'(d.pathKey || f.nameKey)';
+      args.push(pat);
+      const test=`(${pre}${target} GLOB ?)`;
+      parts.push(c.negate?'NOT '+test:test);
+    }
     else if(c.alternatives)parts.push('('+c.alternatives.map(t=>'('+literal(t,pq.matchCase??false)+')').join(' OR ')+')');
     else throw new Error('Unsupported indexed constraint');
   };
@@ -636,7 +649,10 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
     else {const sqlOp=({'<':'<','>':'>','<=':'<=','>=':'>=','=':'='} as Record<string,string>)[op];if(!sqlOp)throw new Error('Invalid size operator');filters.push(`f.size ${sqlOp} ?`);args.push(pq.sizeFilter.bytes);}
   }
   const timeBucket=pq.dmFilter?Math.floor(Date.now()/60000)*60000:0;
-  if(pq.dmFilter){filters.push('f.mtime>=?');args.push(timeBucket-pq.dmFilter.days*86400000);}
+  if(pq.dmFilter){
+    filters.push(pq.dmFilter.older?'f.mtime<=?':'f.mtime>=?');
+    args.push(timeBucket-pq.dmFilter.days*86400000);
+  }
   const filtered=from+(filters.length?' AND '+filters.join(' AND '):'');
   const countKey=JSON.stringify([plan.sql,plan.args,known,pq.sizeFilter,pq.dmFilter,timeBucket]);
   let coverage=context.counts.get(countKey);
