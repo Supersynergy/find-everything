@@ -8,6 +8,8 @@ import {once} from 'node:events';
 import {Database} from 'bun:sqlite';
 import {socketRequest} from '../src/socket';
 import {wave} from './fixtures';
+// Live updates need macOS FSEvents.
+const macTest=process.platform==='darwin'?test:test.skip;
 
 function fixture(){
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-cache-'))),root=path.join(dir,'files');fs.mkdirSync(root);
@@ -100,7 +102,7 @@ test('hydration and property-only events retain name aggregates with fresh prope
   }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
 });
 
-test('live media cleanup selects exact descendants below a non-BMP directory',async()=>{
+macTest('live media cleanup selects exact descendants below a non-BMP directory',async()=>{
   const f=fixture(),folder=path.join(f.root,'📁'),sibling=path.join(f.root,'📁-sibling');
   fs.mkdirSync(folder);fs.mkdirSync(sibling);
   const removed=path.join(folder,'a.wav'),kept=path.join(sibling,'b.wav');

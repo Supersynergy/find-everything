@@ -3,11 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {acquireLock} from './catalog';
+import {dataDir} from './data-dir';
 
 type Selection={key:string;path:string;weight:number;at:number};
 type Learning={version:1;enabled:boolean;selections:Selection[]};
 const HALF_LIFE=30*86400000,MAX_ENTRIES=512;
-export const learningFile=()=>process.env.FE_LEARNING_FILE||path.join(process.env.FE_DATA_DIR||path.join(os.homedir(),'Library/Application Support/FindEverything'),'search-learning.json');
+export const learningFile=()=>process.env.FE_LEARNING_FILE||path.join(process.env.FE_DATA_DIR||dataDir(),'search-learning.json');
 export function queryKey(query:string,index:string){return createHash('sha256').update(JSON.stringify([index,query])).digest('hex');}
 export function decayedWeight(weight:number,at:number,now=Date.now()){return weight*Math.pow(2,-Math.max(0,now-at)/HALF_LIFE);}
 function readLearning():Learning {

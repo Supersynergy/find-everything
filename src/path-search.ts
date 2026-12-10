@@ -602,7 +602,7 @@ function recentPage(db:Database,total:number,limit:number,offset:number,extra:Re
     nextOffset:offset+rows.length<expanded?offset+rows.length:null,complete:false,
     coverage:{indexed:total,matched:expanded,metadataUnknown:null},
     warnings:[`Newest dates include only saved properties and bounded recent metadata checks (${extra.spotlight} Spotlight, ${extra.fallback} local candidates). They may be incomplete.`,
-      'Configured exclusions and macOS permissions apply.'],digest};
+      'Configured exclusions and file permissions apply.'],digest};
 }
 
 export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:number,preview=false,recent?:RecentCandidates) {
@@ -778,13 +778,13 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   if(preview)return {paths:rows.map(r=>r.path),properties:rows,offset,nextOffset:null,
     [preparedFileStamp]:JSON.stringify([s.mtimeMs,s.size,context.inode]),
     snapshotId:`${source}:${liveRevision}:${propertiesRevision}:${timeBucket}`,snapshot:true,complete:false,provisional:true,
-    coverage:{indexed:context.rows,matched:null,metadataUnknown:null},engine:'sqlite-trigram',warnings:['Exact match count is pending.','Configured exclusions and macOS permissions apply.']};
+    coverage:{indexed:context.rows,matched:null,metadataUnknown:null},engine:'sqlite-trigram',warnings:['Exact match count is pending.','Configured exclusions and file permissions apply.']};
   const unknown=coverage!.total-coverage!.known;
   return {paths:rows.map(r=>r.path),properties:rows,offset,nextOffset:offset+rows.length<matched?offset+rows.length:null,
     [preparedFileStamp]:JSON.stringify([s.mtimeMs,s.size,context.inode]),
     snapshotId:`${source}:${liveRevision}:${propertiesRevision}:${timeBucket}`,snapshot:true,complete:unknown===0,
     coverage:{indexed:connections.get(index)!.rows,matched,metadataUnknown:unknown},engine:'sqlite-trigram',
-    warnings:[...(unknown?[`${unknown} matching paths have unknown file properties; run fe properties --index ${index}.`]:[]),'Configured exclusions and macOS permissions apply.']};
+    warnings:[...(unknown?[`${unknown} matching paths have unknown file properties; run fe properties --index ${index}.`]:[]),'Configured exclusions and file permissions apply.']};
   } catch(e) {
     try {if(db.inTransaction)db.exec('ROLLBACK');}finally{closeCached(index);}
     throw e;
@@ -886,7 +886,7 @@ export function exactPendingLiteral(index:string,pq:ParsedQuery,limit:number,pen
     const paths=properties.map(r=>r.path);
     return {paths,properties,offset:0,nextOffset:null,snapshotId:source+':'+state.revision+':overlay:'+getMeta(prepared,'propertiesRevision'),
       snapshot:true,engine:'sqlite-journal',complete:true,coverage:{matched:paths.length,metadataUnknown:0},
-      warnings:['Configured exclusions and macOS permissions apply.']};
+      warnings:['Configured exclusions and file permissions apply.']};
   }finally{if(prepared.inTransaction)prepared.exec('ROLLBACK');live.close();}
 }
 
@@ -1064,5 +1064,5 @@ export async function searchStreaming(index:string,pq:ParsedQuery,limit:number,o
   if(baseStamp(index)!==stamp||liveRevisionFor(index)!==delta.revision)throw new Error('Index changed during search; restart pagination');
   const paths=heap.page(offset),matched=pq.sizeFilter||pq.dmFilter?0:count;
   return {paths,offset,nextOffset:offset+paths.length<matched?offset+paths.length:null,snapshotId:`${stamp}:${delta.revision}:stream`,snapshot:true,complete:!properties,
-    coverage:{matched,metadataUnknown:properties?count:0},engine:'complete-stream',warnings:[`Prepare fast indexed lookup with fe prepare --index ${index}; this search reads the existing path snapshot only.`,...(properties?[`File properties are not indexed; run fe properties --index ${index}.`]:[]),'Configured exclusions and macOS permissions apply.']};
+    coverage:{matched,metadataUnknown:properties?count:0},engine:'complete-stream',warnings:[`Prepare fast indexed lookup with fe prepare --index ${index}; this search reads the existing path snapshot only.`,...(properties?[`File properties are not indexed; run fe properties --index ${index}.`]:[]),'Configured exclusions and file permissions apply.']};
 }

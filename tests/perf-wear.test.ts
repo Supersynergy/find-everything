@@ -87,7 +87,8 @@ test('large (>4096) prefix bucket streaming, multi-word FTS intersection and def
       assert.equal(mtime2,mtime1,'Identical count writes must be skipped to prevent SSD wear');
       assert.deepEqual(readExactCounts('demo','k1'),{total:100,known:80,matched:80});
     `;
-    execFileSync(process.execPath,['--eval',checkProgram],{env,encoding:'utf8',timeout:30000});
+    const program=path.join(dir,'check.mjs');fs.writeFileSync(program,checkProgram); // Linux caps one argument at 128 KiB
+    execFileSync(process.execPath,[program],{env,encoding:'utf8',timeout:30000});
   }finally{
     fs.rmSync(dir,{recursive:true,force:true});
   }

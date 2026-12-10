@@ -36,7 +36,8 @@ const DRAIN_BUDGET_MS=300,DRAIN_INTERVAL_MS=250;
 type Scheduled={ready:(root:string)=>void;stage:(label:string)=>void};
 export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>boolean=()=>true,scheduled?:Scheduled) {
   fs.mkdirSync(INDEX_DIR,{recursive:true,mode:0o700});
-  const binary = helper(); if (!binary || process.platform !== "darwin") throw new Error("macOS fe-events helper is required for persistent incremental indexing");
+  if (process.platform !== "darwin") throw new Error("Live updates need macOS. Refresh the saved index with: fe index --index NAME (for example from a systemd timer or cron)");
+  const binary = helper(); if (!binary) throw new Error("macOS fe-events helper is required for persistent incremental indexing");
   scheduled?.stage('journal open');
   const release=acquireLock(livePath()+".lock");
   let db:Database;

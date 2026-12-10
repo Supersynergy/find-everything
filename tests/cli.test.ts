@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { shellCommand } from "../src/shell";
 import { Database } from "bun:sqlite";
+// Live updates need macOS FSEvents.
+const macTest=process.platform==='darwin'?test:test.skip;
 
 const cli = path.resolve("src/cli.ts");
 const executable = process.env.FE_TEST_CLI || process.execPath;
@@ -23,7 +25,7 @@ test("preview prints text and reports missing files as errors", () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("--live-index keeps only the named indexes in the journal watch", { timeout: 30_000 }, async () => {
+macTest("--live-index keeps only the named indexes in the journal watch", { timeout: 30_000 }, async () => {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "fe-live-index-")));
   const alpha = path.join(dir, "alpha"), beta = path.join(dir, "beta");
   mkdirSync(alpha); mkdirSync(beta);
@@ -56,7 +58,7 @@ test("--live-index keeps only the named indexes in the journal watch", { timeout
   }
 });
 
-test("an unknown --live-index name is reported instead of stopping the service", { timeout: 30_000 }, async () => {
+macTest("an unknown --live-index name is reported instead of stopping the service", { timeout: 30_000 }, async () => {
   const f = fixture();
   const helper = path.join(f.dir, "events");
   writeFileSync(helper, `#!${process.execPath}\nsetInterval(()=>{},1000);\n`, { mode: 0o700 });
@@ -210,7 +212,7 @@ test("local API requires a token, rejects browser/rebinding access and searches 
   } finally { if (child) { child.kill("SIGTERM"); await until(() => child.exitCode !== null); } f.cleanup(); }
 });
 
-test("watch refreshes an edited folder and exits on termination", async () => {
+macTest("watch refreshes an edited folder and exits on termination", async () => {
   const f = fixture();
   let child: ReturnType<typeof spawn>;
   try {

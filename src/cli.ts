@@ -357,6 +357,7 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
     case "semantic": {
       if (rest[0] === "status") return void console.log(JSON.stringify(semanticStatus()));
       if (rest[0] === "setup") {
+        if (!fs.existsSync(path.join(runtimeDir(), "setup.sh"))) throw new Error("Sound search runtime is not part of this package; set FE_SEMANTIC_RUNTIME to the runtime folder of a source checkout");
         const child = setupProcess = track(spawn("bash", [path.join(runtimeDir(), "setup.sh")], { detached: process.platform !== "win32", stdio: "inherit" }));
         const timer = setTimeout(stopSetup, 180000);
         const code = await new Promise<number>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });

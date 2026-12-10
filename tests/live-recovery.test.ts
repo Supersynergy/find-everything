@@ -6,7 +6,9 @@ import path from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
 import {socketRequest} from '../src/socket';
 import {Database} from 'bun:sqlite';
-test('a shared event helper keeps generated-folder updates for an exhaustive index',{timeout:15000},async()=>{
+// Live updates need macOS FSEvents.
+const macTest=process.platform==='darwin'?test:test.skip;
+macTest('a shared event helper keeps generated-folder updates for an exhaustive index',{timeout:15000},async()=>{
   const dir=realpathSync(mkdtempSync(path.join(tmpdir(),'fe-inclusive-live-'))),root=path.join(dir,'files');mkdirSync(root);
   const added=path.join(root,'Library','receipt.pdf'),helper=path.join(dir,'events'),capture=path.join(dir,'config.json');
   const env={...process.env,FE_DATA_DIR:path.join(dir,'cache'),FE_CONFIG_DIR:path.join(dir,'config'),FE_EVENTS_HELPER:helper};
@@ -23,7 +25,7 @@ test('a shared event helper keeps generated-folder updates for an exhaustive ind
     const ordinary=await socketRequest(socket,'/v1/search?'+new URLSearchParams({q:'receipt',index:'ordinary'}));assert.deepEqual(ordinary.paths,[]);
   }finally{if(service?.exitCode===null){const stopped=new Promise<void>(r=>service!.once('exit',()=>r()));service.kill('SIGTERM');await stopped;}rmSync(dir,{recursive:true,force:true});}
 });
-test('a disappearing ignore-check parent does not abort valid events in the same batch',{timeout:10000},async()=>{
+macTest('a disappearing ignore-check parent does not abort valid events in the same batch',{timeout:10000},async()=>{
   const dir=realpathSync(mkdtempSync(path.join(tmpdir(),'fe-event-race-'))),root=path.join(dir,'files'),racing=path.join(root,'race');mkdirSync(racing,{recursive:true});
   const gone=path.join(racing,'gone.txt'),kept=path.join(root,'kept.txt');writeFileSync(gone,'race');
   const env={...process.env,FE_DATA_DIR:path.join(dir,'cache'),FE_CONFIG_DIR:path.join(dir,'config')};
@@ -46,7 +48,7 @@ test('a disappearing ignore-check parent does not abort valid events in the same
     const removed=await socketRequest(socket,'/v1/search?'+new URLSearchParams({q:'gone',index:'demo'}));assert.deepEqual(removed.paths,[]);
   }finally{if(service?.exitCode===null){const stopped=new Promise<void>(r=>service!.once('exit',()=>r()));service.kill('SIGTERM');await stopped;}rmSync(dir,{recursive:true,force:true});}
 });
-test('a second live service waits for the running owner, then takes the socket over',{timeout:30000},async()=>{
+macTest('a second live service waits for the running owner, then takes the socket over',{timeout:30000},async()=>{
   const dir=realpathSync(mkdtempSync(path.join(tmpdir(),'fe-daemon-takeover-'))),root=path.join(dir,'files');mkdirSync(root,{recursive:true});writeFileSync(path.join(root,'kept.txt'),'x');
   const env={...process.env,FE_DATA_DIR:path.join(dir,'cache'),FE_CONFIG_DIR:path.join(dir,'config'),FE_EVENTS_HELPER:path.join(dir,'events')};
   writeFileSync(env.FE_EVENTS_HELPER,`#!${process.execPath}\nlet s='';for await(const c of process.stdin)s+=c;const{roots}=JSON.parse(s);for(const r of roots)console.log(JSON.stringify({root:r.path,ready:true}));setInterval(()=>{},1000);\n`,{mode:0o700});
@@ -72,7 +74,7 @@ test('a second live service waits for the running owner, then takes the socket o
     rmSync(dir,{recursive:true,force:true});
   }
 });
-test('restarting the live service clears only the stale "Event stream stopped" marker',{timeout:30000},async()=>{
+macTest('restarting the live service clears only the stale "Event stream stopped" marker',{timeout:30000},async()=>{
   const dir=realpathSync(mkdtempSync(path.join(tmpdir(),'fe-daemon-restart-'))),root=path.join(dir,'files');mkdirSync(root,{recursive:true});writeFileSync(path.join(root,'a.txt'),'x');
   const env={...process.env,FE_DATA_DIR:path.join(dir,'cache'),FE_CONFIG_DIR:path.join(dir,'config'),FE_EVENTS_HELPER:path.join(dir,'events')};
   writeFileSync(env.FE_EVENTS_HELPER,`#!${process.execPath}\nlet s='';for await(const c of process.stdin)s+=c;const{roots}=JSON.parse(s);for(const r of roots)console.log(JSON.stringify({root:r.path,ready:true}));setInterval(()=>{},1000);\n`,{mode:0o700});
@@ -97,7 +99,7 @@ test('restarting the live service clears only the stale "Event stream stopped" m
   }
 });
 
-test('a coalesced directory event rescans that directory instead of marking the scope as drifted',{timeout:20000},async()=>{
+macTest('a coalesced directory event rescans that directory instead of marking the scope as drifted',{timeout:20000},async()=>{
   const dir=realpathSync(mkdtempSync(path.join(tmpdir(),'fe-mustscan-'))),root=path.join(dir,'files');mkdirSync(root,{recursive:true});
   writeFileSync(path.join(root,'old.txt'),'x');
   const env={...process.env,FE_DATA_DIR:path.join(dir,'cache'),FE_CONFIG_DIR:path.join(dir,'config'),FE_EVENTS_HELPER:path.join(dir,'events')};

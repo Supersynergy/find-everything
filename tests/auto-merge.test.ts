@@ -6,8 +6,10 @@ import path from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {Database} from 'bun:sqlite';
+// Live updates need macOS FSEvents.
+const macTest=process.platform==='darwin'?test:test.skip;
 
-test('automatic merge resumes for prepared and streaming scopes while new filenames remain searchable',async()=>{
+macTest('automatic merge resumes for prepared and streaming scopes while new filenames remain searchable',async()=>{
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-auto-merge-')));
   const root=path.join(dir,'files'),data=path.join(dir,'data'),journal=path.join(data,'live.sqlite');
   const helper=path.join(dir,'events'),packet=path.join(dir,'packet');

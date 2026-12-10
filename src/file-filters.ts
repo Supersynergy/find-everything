@@ -3,8 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {acquireLock} from './catalog';
+import {dataDir} from './data-dir';
 
-export const favoritesFile=()=>process.env.FE_FAVORITES_FILE||path.join(os.homedir(),'Library/Application Support/FindEverything/pins.json');
+export const favoritesFile=()=>process.env.FE_FAVORITES_FILE||path.join(dataDir(),'pins.json');
 export function favoritePaths():string[] {
   const file=favoritesFile();
   try {

@@ -6,8 +6,10 @@ import path from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
 import {Database} from 'bun:sqlite';
 import {socketRequest} from '../src/socket';
+// Live updates need macOS FSEvents.
+const macTest=process.platform==='darwin'?test:test.skip;
 
-test('duplicate-heavy replay keeps all scopes without exhausting the distinct-path budget',{timeout:30000},async()=>{
+macTest('duplicate-heavy replay keeps all scopes without exhausting the distinct-path budget',{timeout:30000},async()=>{
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-queue-'))),root=path.join(dir,'files'),cache=path.join(dir,'cache'),helper=path.join(dir,'events');fs.mkdirSync(root);
   const env={...process.env,FE_DATA_DIR:cache,FE_CONFIG_DIR:path.join(dir,'config'),FE_EVENTS_HELPER:helper};
   const exe=process.env.FE_TEST_CLI||process.execPath,prefix=process.env.FE_TEST_CLI?[]:[path.resolve('src/cli.ts')];

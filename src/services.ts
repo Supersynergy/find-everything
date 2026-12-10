@@ -25,7 +25,7 @@ import {searchMeaning,meaningPath} from './instantfind';
 import {instantEncoder} from './instantfind-worker';
 
 const FINAL_SYNC_BUDGET_MS=Number(process.env.FE_FINAL_SYNC_BUDGET_MS)>0?Number(process.env.FE_FINAL_SYNC_BUDGET_MS):3000;
-export const VERSION = "0.3.58";
+export const VERSION = "0.3.59";
 function broadNewest(pq:ReturnType<typeof parseQuery>){
   return pq.sort==='new'&&!pq.fuzzy.length&&!pq.constraints.length&&!pq.sizeFilter&&!pq.dmFilter&&pq.favorites===undefined&&!pq.omit?.length&&
     pq.content===undefined&&pq.meaning===undefined&&!pq.semantic&&!pq.mediaFilters.length;

@@ -28,6 +28,7 @@
 
 <p align="center">
   <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.58"><strong>Download v0.3.58</strong></a> ·
+  <a href="#linux">Linux</a> ·
   <a href="#why-find-everything">Features</a> ·
   <a href="#how-it-compares">Comparison</a> ·
   <a href="#query-cheat-sheet">Query Cheat Sheet</a> ·
@@ -121,6 +122,14 @@ fe deindex restore "$HOME/noisy-cache" --index all --json
 # 4. Free cache disk space for an entire scope (never deletes user files)
 fe deindex scope --index work --json
 ```
+
+---
+
+<a id="linux"></a>
+
+## Linux (CLI, local API, MCP)
+
+[Release v0.3.59](https://github.com/Supersynergy/find-everything/releases/tag/v0.3.59) ships `.deb`, `.rpm`, `.apk`, Arch and `.tar.gz` packages of the `fe` command line tool for x86_64 and ARM64. The window app and live updates are macOS only. Install, usage and limits: [docs/LINUX.md](docs/LINUX.md).
 
 ---
 

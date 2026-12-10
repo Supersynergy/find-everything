@@ -1,3 +1,11 @@
+## 0.3.59
+
+- Linux packages of the `fe` CLI: `.deb`, `.rpm`, `.apk`, Arch and `.tar.gz` for x86_64 and ARM64 (Arch: x86_64), built with nFPM (`bun run package-linux`).
+- Linux: find `fd` under its Debian/Ubuntu name `fdfind`, so ignore files are respected instead of silently falling back to `find`.
+- Linux: the `all` scope now excludes only `/proc`, `/sys`, `/dev`, `/run` and `/snap`; folders with these names elsewhere stay indexed.
+- Linux: keep favorites, learning data and optional runtimes in `~/.local/share/find-everything` (XDG); explain that live updates need macOS.
+- Security: the compiled CLI no longer loads `.env` or `bunfig.toml` from the current folder.
+
 ## 0.3.57
 
 - Make `fe catch-up auto` fast (~1–3s) and zero-wear when idle: on root `/` scopes, target active user/project folders instead of traversing 18M system paths, and never open or write `live.sqlite` when 0 paths changed.

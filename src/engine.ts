@@ -31,13 +31,20 @@ const BIN_DIRS = [
   path.join(HOME, "bin"),
 ];
 export const findBin = (name: string): string => {
-  for (const d of BIN_DIRS) {
+  for (const d of [...BIN_DIRS, ...(process.env.PATH || "").split(path.delimiter).filter(path.isAbsolute)]) {
     const p = path.join(d, name);
     if (fs.existsSync(p)) return p;
   }
   return name;
 };
-export const FD = process.env.FE_FD || findBin("fd");
+// Debian and Ubuntu install fd as `fdfind` because another package owns the name.
+const fdBinary = () => {
+  const found = findBin("fd");
+  if (found !== "fd" || IS_MAC) return found;
+  const debian = findBin("fdfind");
+  return debian === "fdfind" ? found : debian;
+};
+export const FD = process.env.FE_FD || fdBinary();
 export const FZF = findBin("fzf");
 export const RG = findBin("rg");
 export const OPEN_CMD = IS_MAC ? findBin("open") : findBin("xdg-open");
@@ -109,7 +116,8 @@ export const GG_SCAN_EXCLUDES = [
   `**/.gg/${Array.from({ length: GG_INCLUDE_DEPTH + 1 }, () => "*").join("/")}`,
 ];
 // Extra excludes when scanning from / (macOS + Linux system noise).
-export const ALL_EXCLUDES = [
+// Linux: anchored to the scan root, so project folders named dev, run or boot stay indexed.
+export const ALL_EXCLUDES = process.platform === "linux" ? ["/proc", "/sys", "/dev", "/run", "/snap"] : [
   "System",
   "dev",
   "net",

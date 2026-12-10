@@ -4,11 +4,12 @@ import * as path from "path";
 import { spawn, ChildProcess } from "child_process";
 import { createInterface } from "readline";
 import { findBin, track } from "./engine";
+import {dataDir} from './data-dir';
 
 export const MODEL_ID = "clap-htsat-q8:c28f2883575e590e04d3146ff0713c2448d691ba:10s-v1";
 export function runtimeDir(): string {
   if (process.env.FE_SEMANTIC_RUNTIME) return path.resolve(process.env.FE_SEMANTIC_RUNTIME);
-  const installed = path.join(os.homedir(), "Library/Application Support/FindEverything/semantic-runtime");
+  const installed = path.join(dataDir(), "semantic-runtime");
   if (fs.existsSync(path.join(installed, "worker.mjs"))) return installed;
   return path.resolve(__dirname, "../runtime");
 }

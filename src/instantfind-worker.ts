@@ -5,6 +5,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {spawn,spawnSync,ChildProcessWithoutNullStreams} from 'node:child_process';
 import {track} from './engine';
 import {EmbeddingCache} from './embedding-cache';
+import {dataDir} from './data-dir';
 
 export const INSTANT_MODEL='embeddinggemma-q4:5090578d9565bb06545b4552f76e6bc2c93e4a66:256:chunks-v1';
 const FILES:Record<string,string>={
@@ -15,7 +16,7 @@ const FILES:Record<string,string>={
 interface Configuration {modelId:string;model:string;python:string;files:Record<string,number>;tokenizerBytes?:number;coreBytes?:number;coreDataBytes?:number}
 export interface EmbeddingReply {vectors:number[][];pid:number;setupMs:number;peakRssMiB:number;identity?:string}
 export interface DocumentEncoder {encode(texts:string[],kind:'query'|'document'|'passage'):Promise<EmbeddingReply>}
-export const instantRuntime=()=>process.env.FE_INSTANTFIND_RUNTIME||path.join(os.homedir(),'Library/Application Support/FindEverything/instantfind');
+export const instantRuntime=()=>process.env.FE_INSTANTFIND_RUNTIME||path.join(dataDir(),'instantfind');
 const configFile=()=>path.join(instantRuntime(),'config.json');
 function configuration():Configuration {
   const file=configFile(),stat=fs.lstatSync(file);

@@ -6,8 +6,10 @@ import path from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
 import {Database} from 'bun:sqlite';
 import {socketRequest} from '../src/socket';
+// Live updates need macOS FSEvents.
+const macTest=process.platform==='darwin'?test:test.skip;
 
-for(const mode of ['disappearing directory','replaced directory','coalesced stale subtree'] as const)test(mode+' is reconciled without a false gap',{timeout:30000},async()=>{
+for(const mode of ['disappearing directory','replaced directory','coalesced stale subtree'] as const)macTest(mode+' is reconciled without a false gap',{timeout:30000},async()=>{
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-dir-race-'))),root=path.join(dir,'files'),folder=path.join(root,'changing'),cache=path.join(dir,'cache');fs.mkdirSync(folder,{recursive:true});
   const old=path.join(folder,'old.txt'),kept=path.join(root,'kept.txt');fs.writeFileSync(old,'old');fs.writeFileSync(kept,'keep');
   const helper=path.join(dir,'events'),wrapper=path.join(dir,'fd'),env={...process.env,FE_DATA_DIR:cache,FE_CONFIG_DIR:path.join(dir,'config'),FE_EVENTS_HELPER:helper};

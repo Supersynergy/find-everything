@@ -7,6 +7,8 @@ import {spawn,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {Database} from 'bun:sqlite';
 import {shellCommand} from '../src/shell';
+// Live updates need macOS FSEvents.
+const macTest=process.platform==='darwin'?test:test.skip;
 
 function fixture(){
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-live-check-'))),root=path.join(dir,'files');
@@ -19,7 +21,7 @@ function fixture(){
 const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return false;throw e;}};
 async function until(check:()=>boolean,ms=5000){const deadline=Date.now()+ms;while(!check()){if(Date.now()>deadline)throw new Error('Owned process/fixture deadline exceeded');await new Promise(r=>setTimeout(r,20));}}
 
-test('API stays responsive during a four-scope replay and retains all deletions and gap warnings',()=>{
+macTest('API stays responsive during a four-scope replay and retains all deletions and gap warnings',()=>{
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-live-replay-')));
   try{
     const launcher=process.env.FE_TEST_CLI||path.join(dir,'fe');
@@ -33,7 +35,7 @@ test('API stays responsive during a four-scope replay and retains all deletions 
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 },65000);
 
-test('parent death reaps the live worker and its event helper through the owned guardian',async()=>{
+macTest('parent death reaps the live worker and its event helper through the owned guardian',async()=>{
   const f=fixture();let parent:ReturnType<typeof spawn>|undefined,worker=0;
   try{
     f.run('index',f.root,'--name','one');

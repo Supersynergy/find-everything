@@ -44,5 +44,5 @@ export async function browse(index: string, limit: number, offset: number) {
   if (cached.points.size >= 1024) cached.points.delete(cached.points.keys().next().value);
   if (deltaFor(index).revision !== delta.revision) throw new Error("Path updates changed; restart pagination");
   return { paths, nextOffset: more ? offset + paths.length : null, offset, snapshotId: stamp, snapshot: true, complete: true,
-    warnings: ["Indexed paths plus incremental changes; configured exclusions and macOS permissions apply."] };
+    warnings: ["Indexed paths plus incremental changes; configured exclusions and file permissions apply."] };
 }
