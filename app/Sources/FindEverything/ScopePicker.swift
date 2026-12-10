@@ -392,13 +392,16 @@ struct QuickFilterBar: View {
     QuickFilterChip(id: "recent", label: "Newest", icon: "clock", key: "sort", value: "new"),
     QuickFilterChip(id: "today", label: "Today", icon: "sun.max", key: "dm", value: "today"),
     QuickFilterChip(id: "week", label: "7 Days", icon: "calendar", key: "dm", value: "7d"),
+    QuickFilterChip(id: "app", label: "Apps", icon: "square.grid.2x2", key: "type", value: "app"),
     QuickFilterChip(id: "pdf", label: "PDF", icon: "doc.richtext", key: "ext", value: "pdf"),
     QuickFilterChip(id: "doc", label: "Docs", icon: "doc.text", key: "type", value: "doc"),
     QuickFilterChip(id: "image", label: "Images", icon: "photo", key: "type", value: "image"),
     QuickFilterChip(id: "audio", label: "Audio", icon: "waveform", key: "type", value: "audio"),
     QuickFilterChip(id: "video", label: "Video", icon: "film", key: "type", value: "video"),
     QuickFilterChip(id: "code", label: "Code", icon: "chevron.left.forwardslash.chevron.right", key: "type", value: "code"),
+    QuickFilterChip(id: "zip", label: "Archives", icon: "archivebox", key: "type", value: "zip"),
     QuickFilterChip(id: "large", label: ">10 MB", icon: "externaldrive", key: "size", value: ">10m"),
+    QuickFilterChip(id: "biggest", label: "Largest", icon: "arrow.up.circle", key: "sort", value: "big"),
   ]
 
   private func isActive(_ chip: QuickFilterChip) -> Bool {

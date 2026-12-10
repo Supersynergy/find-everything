@@ -1,5 +1,6 @@
-## Unreleased
+## 0.3.56
 
+- Add `Apps` (`type:app`), `Archives` (`type:zip`), and `Largest` (`sort:big`) quick-filter chips to the Quick-Filter Bar.
 - Add a covering `file_ext` expression index on `files` so `type:audio`, `type:video`, `ext:pdf`, `type:image`, and `type:doc` return exact totals across 18M+ files in milliseconds instead of timing out at `1000+` preview results; expand `TYPE_MACROS` with additional audio, video, document, and image extensions (`m4b`, `mid`, `midi`, `alac`, `amr`, `weba`, `oga`, `mp2`, `ac3`, `mka`, `wv`, `ape`, `dsf`, `dff`, `ogv`, `3gp`, `mts`, `m2ts`, `mpeg`, `mpg`, `vob`, `mxf`, `xlsx`, `pptx`, `csv`, `numbers`, `key`, `heif`, `avif`, `jxl`, `psd`, `raw`, `dng`).
 
 ## 0.3.55
