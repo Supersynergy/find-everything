@@ -132,8 +132,14 @@ struct SearchOptionsView: View {
       HStack {
         Button("Smart catch-up") {m.showOptions=false;m.smartCatchUp()}
         Button("Extend with folder…") {m.showOptions=false;m.extendWithFolder()}
-      }.disabled(m.indexing)
-      Text("Smart catch-up scans only recent changes since the last indexed file and merges them directly into the fast search index without a full rebuild.").font(.caption).foregroundStyle(palette.muted)
+      }.disabled(m.indexing || m.backgroundSyncing)
+      Picker("Periodic smart catch-up", selection: $m.display.autoCatchUpMinutes) {
+        Text("Off").tag(0)
+        Text("Every 15 min").tag(15)
+        Text("Every 30 min").tag(30)
+        Text("Every 60 min").tag(60)
+      }
+      Text("Runs non-blocking in the background (~1–3s across active folders) and writes zero bytes to disk when nothing changed.").font(.caption).foregroundStyle(palette.muted)
       HStack {Button("Prepare fast search") {m.showOptions=false;m.prepareLookup()};Button("Cache file size and date") {m.showOptions=false;m.prepareLookup(properties:true)}}.disabled(m.indexing)
       Button("Combine saved indexes") {m.showOptions=false;m.combineLookups()}.disabled(m.indexing)
       Button("Merge saved changes (resume)") {m.showOptions=false;m.compactSavedIndex()}.disabled(m.indexing)

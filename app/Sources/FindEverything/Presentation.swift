@@ -243,9 +243,10 @@ struct DisplayPreferences: Codable, Equatable {
   var debounceMs = 0
   var nameColumnWidth = 240.0
   var showQuickFilters = true
+  var autoCatchUpMinutes = 15
   init() {}
   enum CodingKeys: String, CodingKey {
-    case appearance, compact, showPath, showType, showSize, showModified, showIcons, stripedRows, groupResults, habitRanking, rememberHistory, fontSize, debounceMs, nameColumnWidth, showQuickFilters
+    case appearance, compact, showPath, showType, showSize, showModified, showIcons, stripedRows, groupResults, habitRanking, rememberHistory, fontSize, debounceMs, nameColumnWidth, showQuickFilters, autoCatchUpMinutes
   }
   init(from decoder: Decoder) throws {
     self.init(); let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -264,6 +265,7 @@ struct DisplayPreferences: Codable, Equatable {
     debounceMs = try c.decodeIfPresent(Int.self, forKey: .debounceMs) ?? debounceMs
     nameColumnWidth = try c.decodeIfPresent(Double.self, forKey: .nameColumnWidth) ?? nameColumnWidth
     showQuickFilters = try c.decodeIfPresent(Bool.self, forKey: .showQuickFilters) ?? showQuickFilters
+    autoCatchUpMinutes = try c.decodeIfPresent(Int.self, forKey: .autoCatchUpMinutes) ?? autoCatchUpMinutes
   }
   static let key = "displayPreferences.v1"
   static func load(_ defaults: UserDefaults = .standard) -> Self {
@@ -271,7 +273,8 @@ struct DisplayPreferences: Codable, Equatable {
           let value = try? JSONDecoder().decode(Self.self,from:data),
           ["system","light","dark"].contains(value.appearance),
           (12...17).contains(value.fontSize), [0,60,120,200,350].contains(value.debounceMs),
-          (120...560).contains(value.nameColumnWidth) else { return Self() }
+          (120...560).contains(value.nameColumnWidth),
+          [0,15,30,60].contains(value.autoCatchUpMinutes) else { return Self() }
     return value
   }
   func persist(_ defaults: UserDefaults = .standard) {

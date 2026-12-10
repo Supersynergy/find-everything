@@ -1,3 +1,9 @@
+## 0.3.57
+
+- Make `fe catch-up auto` fast (~1–3s) and zero-wear when idle: on root `/` scopes, target active user/project folders instead of traversing 18M system paths, and never open or write `live.sqlite` when 0 paths changed.
+- Run Smart Catch-Up non-blocking in the background (keeping the result list fully interactive) and add configurable periodic low-wear background catch-up (`Off`, `15 min`, `30 min`, `60 min`, default `15 min`) in Settings → Indexes.
+- Expand `TYPE_MACROS` with comprehensive modern archive (`zst`, `zstd`, `lz4`, `lzma`, `br`, `cab`, `iso`, `img`, `deb`, `rpm`, `jar`, `apk`, `ipa`, `tbz2`, `txz`), audio (`wave`, `m4p`, `m4r`, `aifc`, `eac3`, `dts`, `au`, `snd`, `spx`, `tak`, `tta`, `mpc`, `thd`), video (`f4v`, `3g2`, `mpe`, `prores`, `r3d`, `braw`, `asf`, `rm`, `rmvb`, `divx`, `xvid`, `hevc`, `h264`, `h265`, `av1`, `y4m`), image (`jfif`, `icns`, `psb`, `ai`, `eps`, `cr3`, `nrw`, `srf`, `orf`, `rw2`, `pef`, `raf`, `exr`, `hdr`, `tga`, `dds`, `qoi`), doc (`markdown`, `mdx`, `rtfd`, `tsv`, `mobi`, `azw3`, `djvu`, `fb2`, `org`, `rst`, `adoc`), code, and app extensions.
+
 ## 0.3.56
 
 - Add `Apps` (`type:app`), `Archives` (`type:zip`), and `Largest` (`sort:big`) quick-filter chips to the Quick-Filter Bar.

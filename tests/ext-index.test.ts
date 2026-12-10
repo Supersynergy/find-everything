@@ -17,9 +17,10 @@ test('file_ext covering index finds all >1000 audio, video, and pdf files across
   const data=path.join(dir,'data'),config=path.join(dir,'config'),root=path.join(dir,'files');
   const folders=[path.join(root,'music'),path.join(root,'downloads'),path.join(root,'.hidden-media'),path.join(root,'projects','clips')];
   for(const f of folders)fs.mkdirSync(f,{recursive:true});
-  // Create 1,250 audio files (including .m4b, .opus, .midi), 1,100 video files (including .ogv, .mts), and 1,050 PDFs.
-  const audioExts=['mp3','wav','m4a','flac','ogg','opus','m4b','midi'];
-  const videoExts=['mp4','mov','mkv','webm','ogv','mts'];
+  // Create 1,250 audio files (including .m4b, .opus, .midi, .m4r, .alac), 1,100 video files (including .ogv, .mts, .av1, .braw), 1,050 PDFs, and modern archives (.zst, .zstd, .iso, .lz4).
+  const audioExts=['mp3','wav','m4a','flac','ogg','opus','m4b','midi','m4r','alac'];
+  const videoExts=['mp4','mov','mkv','webm','ogv','mts','av1','braw'];
+  const archiveExts=['zip','7z','zst','zstd','lz4','iso','tar','xz'];
   for(let i=0;i<1250;i++){
     const ext=audioExts[i%audioExts.length];
     fs.writeFileSync(path.join(folders[i%folders.length],`track-${i}.${ext}`),'a');
@@ -30,6 +31,10 @@ test('file_ext covering index finds all >1000 audio, video, and pdf files across
   }
   for(let i=0;i<1050;i++){
     fs.writeFileSync(path.join(folders[i%folders.length],`doc-${i}.pdf`),'p');
+  }
+  for(let i=0;i<24;i++){
+    const ext=archiveExts[i%archiveExts.length];
+    fs.writeFileSync(path.join(folders[i%folders.length],`pack-${i}.${ext}`),'z');
   }
   const env={...process.env,FE_DATA_DIR:data,FE_CONFIG_DIR:config};
   try{
@@ -60,5 +65,8 @@ test('file_ext covering index finds all >1000 audio, video, and pdf files across
     const pdfAll=runCli(['search','ext:pdf','--index','media','--limit','100','--offset','1000','--json'],env);
     assert.equal(pdfAll.coverage.matched,1050,'must find all 1050 PDF files across all folders');
     assert.equal(pdfAll.paths.length,50);
+
+    const zipAll=runCli(['search','type:zip','--index','media','--limit','50','--json'],env);
+    assert.equal(zipAll.coverage.matched,24,'must find all 24 archives including zst, zstd, lz4, iso');
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 },60_000);

@@ -76,7 +76,7 @@ struct FEItem: Identifiable, Hashable {
 
 @MainActor
 final class Model: ObservableObject {
-  @Published var display = DisplayPreferences.load() { didSet { if display != oldValue { display.persist() } } }
+  @Published var display = DisplayPreferences.load() { didSet { if display != oldValue { display.persist(); if display.autoCatchUpMinutes != oldValue.autoCatchUpMinutes { schedulePeriodicCatchUp() } } } }
   @Published var viewOptions=SearchViewOptions.load() {didSet {
     guard viewOptions != oldValue else {return};viewOptions.persist()
     resultCache.budget=resultBudget
@@ -296,6 +296,10 @@ final class Model: ObservableObject {
     indexing=false;indexProgress=nil;requestedIndexPause=nil;indexControlReady=false;indexingTarget="";indexingStatus="Building index…"
   }
   private var enrichmentTask: Task<Void, Never>?
+  private var backgroundSyncTask: Task<Void, Never>?
+  private var periodicCatchUpTimer: Timer?
+  @Published var backgroundSyncing = false
+  @Published var backgroundSyncNote = ""
   private var indexProc: Process?
   @Published var showDetail = UserDefaults.standard.bool(forKey:"showDetail") { didSet { UserDefaults.standard.set(showDetail,forKey:"showDetail") } }
   @Published var setupNeeded = false
@@ -564,6 +568,7 @@ final class Model: ObservableObject {
       setupNeeded = false
       ensureSearchService?()
       ensureIndexIfNeeded()
+      schedulePeriodicCatchUp()
     } else {
       setupNeeded = true
       setupLog = "Missing: \(missing.joined(separator: ", "))"
@@ -1166,32 +1171,50 @@ final class Model: ObservableObject {
     onQueryChange(query, force: true)
   }
 
-  func smartCatchUp(for targetScope: FEScope? = nil) {
-    guard !indexing else { return }
+  func schedulePeriodicCatchUp() {
+    periodicCatchUpTimer?.invalidate()
+    periodicCatchUpTimer = nil
+    let mins = display.autoCatchUpMinutes
+    guard mins > 0 else { return }
+    let interval = TimeInterval(mins * 60)
+    periodicCatchUpTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, !self.indexing, !self.backgroundSyncing, !self.searching, !self.needsIndex else { return }
+        self.smartCatchUp(for: self.scope, silent: true)
+      }
+    }
+  }
+
+  func smartCatchUp(for targetScope: FEScope? = nil, silent: Bool = false) {
+    guard !indexing, !backgroundSyncing else { return }
     let target = targetScope ?? scope
-    indexing = true; errorMessage = nil; indexProgress = nil
-    let index = target.rawValue; indexingTarget = target.label
-    indexingStatus = "Smart catch-up (\(target.label))…"
-    enrichmentTask = Task {
-      defer { finishIndexing() }
+    backgroundSyncing = true
+    backgroundSyncNote = "Syncing \(target.label)…"
+    let index = target.rawValue
+    backgroundSyncTask = Task {
+      defer { backgroundSyncing = false; backgroundSyncNote = "" }
       do {
         let out = try await runTool(["catch-up", "auto", "--index", index, "--json"])
         guard let reply = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any] else {
-          throw NSError(domain: "fe", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid catch-up response"])
+          if !silent { errorMessage = "Invalid catch-up response" }
+          return
         }
         let recorded = reply["recorded"] as? Int ?? 0
         let synced = reply["synced"] as? Bool ?? false
         let remaining = reply["remainingBehind"] as? Int ?? 0
-        await loadIndexes()
-        if recorded == 0 {
-          showToast("\(target.label) is already up to date")
-        } else if synced {
-          showToast("Synced \(recorded) recent paths in \(target.label)")
-        } else {
-          showToast("Recorded \(recorded) paths (\(remaining) pending sync)")
+        if recorded > 0 {
+          await loadIndexes()
+          if !silent {
+            if synced { showToast("Synced \(recorded) recent paths in \(target.label)") }
+            else { showToast("Recorded \(recorded) paths (\(remaining) pending sync)") }
+          }
+          if selectedRows.count <= 1 && !searching { refreshResults() }
+        } else if !silent {
+          showToast("\(target.label) is up to date")
         }
-        refreshResults()
-      } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+      } catch {
+        if !Task.isCancelled && !silent { errorMessage = error.localizedDescription }
+      }
     }
   }
 
@@ -2291,7 +2314,7 @@ struct SearchView: View {
         }.buttonStyle(.borderless).accessibilityLabel("Filter favorites").help("Favorites only · combine with other filters")
         Divider().frame(height: 16)
         Button { m.refreshScope(m.scope) } label: {
-          if m.indexing {
+          if m.indexing || m.backgroundSyncing {
             ProgressView().controlSize(.mini).frame(width: 14, height: 14)
           } else {
             Image(systemName: "arrow.triangle.2.circlepath")
@@ -2299,8 +2322,8 @@ struct SearchView: View {
         }
           .buttonStyle(.borderless)
           .accessibilityLabel("Smart catch-up index")
-          .help("Smart catch-up \(m.scope.label) (recent changes only, no full rebuild)")
-          .disabled(m.indexing)
+          .help(m.backgroundSyncing ? m.backgroundSyncNote : "Smart catch-up \(m.scope.label) (~1–3s, non-blocking, zero disk writes when idle)")
+          .disabled(m.indexing || m.backgroundSyncing)
         Button { m.indexFolder() } label: { Image(systemName: "folder.badge.plus") }
           .buttonStyle(.borderless)
           .accessibilityLabel("Index folder or project")
@@ -2395,6 +2418,12 @@ struct SearchView: View {
           Button { m.showOptions = true } label: { Image(systemName:"info.circle").frame(width:16,height:16) }
             .buttonStyle(.plain).help("Search details and index coverage").accessibilityLabel("Search details")
         if m.indexing {IndexingFooter(palette:palette)}
+        else if m.backgroundSyncing {
+          HStack(spacing: 6) {
+            ProgressView().controlSize(.mini)
+            Text(m.backgroundSyncNote).font(.system(size: 10)).foregroundStyle(palette.muted).lineLimit(1)
+          }
+        }
         else if let hint=m.inputHint {
           Text(hint).font(.system(size:10)).foregroundStyle(palette.muted).lineLimit(1)
         } else if !m.toast.isEmpty {

@@ -24,6 +24,23 @@ const AUTO_ROOT_CACHE_EXCLUDES=[
   'private/var','private/tmp','System/Volumes',
 ];
 
+function smartRootTargets():string[] {
+  const home=os.homedir();
+  const candidates=[
+    path.join(home,'Desktop'),
+    path.join(home,'Downloads'),
+    path.join(home,'Documents'),
+    path.join(home,'Pictures'),
+    path.join(home,'Movies'),
+    path.join(home,'Music'),
+    path.join(home,'Applications'),
+    '/Applications',
+    path.join(home,'Projects'),
+    path.join(home,'BASE','projects'),
+  ];
+  return candidates.filter(p=>{try{return fs.statSync(p).isDirectory();}catch{return false;}});
+}
+
 /** Dropped or missed filesystem events leave files that the live journal never saw. This lists what
  * changed within a window using the scope's own scan rules, records those paths as present in the
  * journal, and syncs them directly into the fast lookup without a full rescan. */
@@ -37,35 +54,46 @@ export async function catchUpRecent(name:string,windowSeconds:number,roots:strin
   if(scope.options.includeHidden)args.push('--hidden');
   if(scope.options.includeIgnored)args.push('--no-ignore');
   for(const e of scope.exclusions)args.push('--exclude',e);
-  if(isAuto&&!roots.length&&scope.paths.includes('/')){
+  const autoSmartRoot=isAuto&&!roots.length&&scope.paths.includes('/');
+  if(autoSmartRoot){
     for(const e of AUTO_ROOT_CACHE_EXCLUDES)args.push('--exclude',e);
+    args.push('--max-depth','7');
   }
   const below=(p:string,r:string)=>p===r||p.startsWith(r.endsWith('/')?r:r+'/');
-  const chosen=roots.length?roots.map(r=>path.resolve(r.startsWith('~/')?path.join(os.homedir(),r.slice(2)):r)):scope.paths;
+  const chosen=roots.length
+    ? roots.map(r=>path.resolve(r.startsWith('~/')?path.join(os.homedir(),r.slice(2)):r))
+    : (autoSmartRoot?(smartRootTargets().length?smartRootTargets():scope.paths):scope.paths);
   for(const r of chosen)if(!scope.paths.some(s=>below(r,s)))throw new Error(`${r} is outside the ${name} index roots`);
   args.push('',...chosen);
   const stamp=baseStamp(name);
-  const db=openLive();
-  db.exec('PRAGMA busy_timeout=10000');
-  const existingState=db.query('SELECT revision FROM scopes WHERE name=? AND stamp=?').get(name,stamp);
-  if(!existingState){
-    db.query('INSERT INTO scopes(name,stamp,revision,pid) VALUES (?,?,0,?) ON CONFLICT(name) DO UPDATE SET stamp=excluded.stamp,revision=0,pid=excluded.pid').run(name,stamp,process.pid);
-  }
-  const upsert=db.query('INSERT INTO changes VALUES (?,?,1,0,?) ON CONFLICT(scope,path) DO UPDATE SET present=1,revision=excluded.revision');
+  // Zero-wear guarantee: do not open or write live.sqlite until at least one changed path is actually discovered.
+  let db:Database|undefined;
+  let upsert:ReturnType<Database['query']>|undefined;
+  const ensureDb=()=>{
+    if(db)return;
+    db=openLive();
+    db.exec('PRAGMA busy_timeout=10000');
+    const existingState=db.query('SELECT revision FROM scopes WHERE name=? AND stamp=?').get(name,stamp);
+    if(!existingState){
+      db.query('INSERT INTO scopes(name,stamp,revision,pid) VALUES (?,?,0,?) ON CONFLICT(name) DO UPDATE SET stamp=excluded.stamp,revision=0,pid=excluded.pid').run(name,stamp,process.pid);
+    }
+    upsert=db.query('INSERT INTO changes VALUES (?,?,1,0,?) ON CONFLICT(scope,path) DO UPDATE SET present=1,revision=excluded.revision');
+  };
   const started=performance.now();let listed=0,recorded=0,truncated=false,batch:string[]=[];
   const flush=()=>{
     if(!batch.length)return;
+    ensureDb();
     const paths=batch;batch=[];
     // One immediate transaction per batch: the watcher also advances scopes.revision.
-    db.exec('BEGIN IMMEDIATE');
+    db!.exec('BEGIN IMMEDIATE');
     try{
-      const row=db.query('SELECT revision FROM scopes WHERE name=? AND stamp=?').get(name,stamp);
+      const row=db!.query('SELECT revision FROM scopes WHERE name=? AND stamp=?').get(name,stamp);
       if(!row)throw new Error('The snapshot changed during catch-up');
       const revision=row.revision+1;let added=0;
-      for(const p of paths){upsert.run(name,p,revision);added++;}
-      db.query('UPDATE scopes SET revision=?,lastChange=? WHERE name=?').run(revision,new Date().toISOString(),name);
-      db.exec('COMMIT');recorded+=added;
-    }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
+      for(const p of paths){upsert!.run(name,p,revision);added++;}
+      db!.query('UPDATE scopes SET revision=?,lastChange=? WHERE name=?').run(revision,new Date().toISOString(),name);
+      db!.exec('COMMIT');recorded+=added;
+    }catch(e){try{db!.exec('ROLLBACK');}catch{}throw e;}
   };
   const child=track(spawn(FD,args,{stdio:['ignore','pipe','ignore']}));
   const kill=()=>child.kill('SIGKILL');signal?.addEventListener('abort',kill,{once:true});
@@ -89,7 +117,7 @@ export async function catchUpRecent(name:string,windowSeconds:number,roots:strin
       if(signal?.aborted)throw new Error('Catch-up canceled');
     }
     flush();
-  }finally{signal?.removeEventListener('abort',kill);kill();db.close();}
+  }finally{signal?.removeEventListener('abort',kill);kill();db?.close();}
 
   // Apply the newly caught-up paths + fresh size/mtime directly into search-<name>.sqlite
   // without forcing a full rebuild.

@@ -458,13 +458,13 @@ const IN_ALIASES: Record<string, string> = {
   apps: "Applications", projects: "Projects",
 };
 const TYPE_MACROS: Record<string, string> = {
-  doc: "txt|md|pdf|rtf|odt|doc|docx|pages|tex|epub|xlsx?|pptx?|csv|numbers|key|ods|odp",
-  image: "png|jpe?g|gif|webp|svg|heic|heif|avif|jxl|tiff?|bmp|ico|psd|raw|cr2|nef|arw|dng",
-  video: "mp4|m4v|mov|mkv|avi|webm|wmv|flv|ogv|3gp|mts|m2ts|mpeg|mpg|vob|mxf",
-  audio: "mp3|wav|aac|flac|m4a|m4b|ogg|oga|opus|aiff?|caf|wma|mid|midi|alac|amr|weba|mp2|ac3|mka|wv|ape|dsf|dff",
-  zip: "zip|tar|tgz|gz|bz2|xz|rar|7z",
-  code: "py|js|ts|tsx|jsx|swift|rs|go|c|h|cpp|cc|mm|m|java|kt|rb|sh|zsh|pl|lua|sql|html|css|json|ya?ml|toml|xml",
-  app: "app|dmg|pkg",
+  doc: "txt|md|markdown|mdx|pdf|rtf|rtfd|odt|ods|odp|doc|docx|pages|numbers|key|xlsx?|pptx?|csv|tsv|tex|epub|mobi|azw3|djvu|fb2|org|rst|adoc",
+  image: "png|jpe?g|jfif|gif|webp|svg|heic|heif|avif|jxl|tiff?|bmp|ico|icns|psd|psb|ai|eps|raw|cr2|cr3|nef|nrw|arw|srf|dng|orf|rw2|pef|raf|exr|hdr|tga|dds|qoi",
+  video: "mp4|m4v|mov|mkv|avi|webm|wmv|flv|f4v|ogv|3gp|3g2|mts|m2ts|mpeg|mpg|mpe|vob|mxf|prores|r3d|braw|asf|rm|rmvb|divx|xvid|hevc|h264|h265|av1|y4m",
+  audio: "mp3|wav|wave|aac|flac|m4a|m4b|m4p|m4r|ogg|oga|opus|aif|aiff|aifc|caf|wma|mid|midi|alac|amr|weba|mp2|ac3|eac3|dts|mka|wv|ape|dsf|dff|au|snd|spx|tak|tta|mpc|thd",
+  zip: "zip|tar|tgz|gz|bz2|tbz2|xz|txz|zst|zstd|lz4|lzma|br|rar|7z|cab|iso|img|sitx|ar|cpio|deb|rpm|jar|war|ear|apk|ipa|crx|xpi",
+  code: "py|js|ts|tsx|jsx|mjs|cjs|swift|rs|go|c|h|cpp|cc|hpp|mm|m|java|kt|kts|rb|php|sh|zsh|bash|fish|pl|lua|sql|html|htm|css|scss|sass|less|json|jsonc|ya?ml|toml|xml|zig|nim|dart|ex|exs|vue|svelte|astro|graphql|proto|tf|dockerfile",
+  app: "app|dmg|pkg|mpkg|prefpane|qlgenerator|appimage|ipa|apk",
 };
 const SIZE_UNITS: Record<string, number> = {
   b: 1, k: 1 << 10, kb: 1 << 10, m: 1 << 20, mb: 1 << 20,

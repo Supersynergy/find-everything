@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/release/images/hero.png" alt="Find Everything 0.3.56 native macOS UI showing instant PDF search across 18.1M indexed files, quick-filter chips, and the structured Scope Popover with one-click refresh and folder removal." width="960">
+  <img src="./docs/release/images/hero.png" alt="Find Everything 0.3.57 native macOS UI showing instant PDF search across 18.1M indexed files, quick-filter chips, and the structured Scope Popover with one-click refresh and folder removal." width="960">
 </p>
 
 <h1 align="center">Find Everything</h1>
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.56"><img src="https://img.shields.io/badge/Release-v0.3.56_Apple_Silicon-2563EB?style=flat-square&logo=apple" alt="Release v0.3.56"></a>
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.57"><img src="https://img.shields.io/badge/Release-v0.3.57_Apple_Silicon-2563EB?style=flat-square&logo=apple" alt="Release v0.3.57"></a>
   <img src="https://img.shields.io/badge/Speed-Sub--50ms_SQLite_FTS5-059669?style=flat-square" alt="Sub-50ms Search">
   <img src="https://img.shields.io/badge/Scale-18M%2B_Files_Tested-111827?style=flat-square" alt="18M+ Files">
   <img src="https://img.shields.io/badge/Interfaces-App_%7C_CLI_%7C_MCP_%7C_Raycast-6D28D9?style=flat-square" alt="App CLI MCP Raycast">
@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.56"><strong>Download v0.3.56</strong></a> ·
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.57"><strong>Download v0.3.57</strong></a> ·
   <a href="#why-find-everything">Features</a> ·
   <a href="#how-it-compares">Comparison</a> ·
   <a href="#query-cheat-sheet">Query Cheat Sheet</a> ·
@@ -40,7 +40,7 @@
 
 <a id="whats-new"></a>
 
-## What's New in 0.3.56
+## What's New in 0.3.57
 
 - **Smart Catch-Up & Folder Extend:** Bridge multi-day gaps in seconds (`fe catch-up auto`) or refresh a single folder (`fe extend <dir>`) directly inside SQLite without rebuilding an 18M-file index.
 - **Reversible De-Indexing:** Remove noisy folders from search and future scans via right-click (`De-index This Folder`), `×` in the Scope Popover, or `fe deindex`. Restore in 1 click; original files on disk are never touched.
@@ -68,7 +68,7 @@
 
 ## How It Compares
 
-| Feature | Find Everything 0.3.56 | macOS Spotlight | `fd` / `ripgrep` CLI |
+| Feature | Find Everything 0.3.57 | macOS Spotlight | `fd` / `ripgrep` CLI |
 | --- | --- | --- | --- |
 | **18M+ local files speed** | Sub-50 ms (SQLite FTS5) | Often slow or incomplete | Seconds per full walk |
 | **Works with Spotlight off** | Yes (zero Spotlight dependency) | No | Yes |
@@ -128,7 +128,7 @@ fe deindex scope --index work --json
 
 ## Quick Start & Build from Source
 
-**Release download:** Get `FindEverything.app.zip` and `SHA256SUMS.txt` from [Release v0.3.56](https://github.com/Supersynergy/find-everything/releases/tag/v0.3.56) (macOS 15+ Apple Silicon, locally signed, not notarized). Verify checksums with `shasum -a 256 -c SHA256SUMS.txt`.
+**Release download:** Get `FindEverything.app.zip` and `SHA256SUMS.txt` from [Release v0.3.57](https://github.com/Supersynergy/find-everything/releases/tag/v0.3.57) (macOS 15+ Apple Silicon, locally signed, not notarized). Verify checksums with `shasum -a 256 -c SHA256SUMS.txt`.
 
 **Or build & install from source** (requires macOS 15+, Xcode Command Line Tools, [Bun](https://bun.sh), and optional `brew install fd ripgrep fzf`):
 
@@ -181,7 +181,7 @@ No cloud accounts, no telemetry, no hidden background full scans. Everything sta
 <p align="center">
   <strong>Made by <a href="https://github.com/Supersynergy">SuperSynergy</a></strong> ·
   <a href="https://github.com/Supersynergy">GitHub Profile</a> ·
-  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.56">v0.3.56 Release</a> ·
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.57">v0.3.57 Release</a> ·
   <a href="https://github.com/Supersynergy/find-everything/issues">Report an Issue</a> ·
   <a href="LICENSE">MIT License</a> ·
   <a href="THIRD-PARTY-NOTICES.md">Third-Party Notices</a>
