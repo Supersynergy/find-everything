@@ -29,15 +29,17 @@ function excluded(p:string,root:string,patterns:string[]) {
   return patterns.some(e=>e.startsWith('/') ? relative===e.slice(1)||relative.startsWith(e.slice(1)+'/') : compiledGlob(e).match(relative)||parts.some(part=>compiledGlob(e).match(part)));
 }
 declare const Bun: { Glob: new (pattern: string) => { match(path: string): boolean }; gc(force:boolean):number };
-const helper = () => process.env.FE_EVENTS_HELPER || path.join(HOME,"Applications/Find Everything.app/Contents/Helpers/fe-events");
+// Linux: inotify helper shipped by the window app package, same protocol as the macOS FSEvents helper.
+const LINUX_HELPER = "/usr/lib/find-everything/fe-events";
+const helper = () => process.env.FE_EVENTS_HELPER || (process.platform === "linux" ? (fs.existsSync(LINUX_HELPER) ? LINUX_HELPER : "") : path.join(HOME,"Applications/Find Everything.app/Contents/Helpers/fe-events"));
 type Event = { path: string; flags: number; scopes?:string[] };
 
 const DRAIN_BUDGET_MS=300,DRAIN_INTERVAL_MS=250;
 type Scheduled={ready:(root:string)=>void;stage:(label:string)=>void};
 export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>boolean=()=>true,scheduled?:Scheduled) {
   fs.mkdirSync(INDEX_DIR,{recursive:true,mode:0o700});
-  if (process.platform !== "darwin") throw new Error("Live updates need macOS. Refresh the saved index with: fe index --index NAME (for example from a systemd timer or cron)");
-  const binary = helper(); if (!binary) throw new Error("macOS fe-events helper is required for persistent incremental indexing");
+  if (process.platform !== "darwin" && process.platform !== "linux") throw new Error("Live updates need macOS or Linux");
+  const binary = helper(); if (!binary) throw new Error(process.platform === "linux" ? "Live updates need the fe-events helper from the find-everything-app package. Without it, refresh with: fe index --index NAME" : "macOS fe-events helper is required for persistent incremental indexing");
   scheduled?.stage('journal open');
   const release=acquireLock(livePath()+".lock");
   let db:Database;
@@ -485,7 +487,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
         if (line.length > 1024*1024) throw new Error("Event batch too large");
         const m = JSON.parse(line); if (!roots.includes(m.root)) throw new Error("Unexpected event root");
         if (m.ready) {
-          console.error(`fe: watching ${m.root} using persistent FSEvents`);
+          console.error(`fe: watching ${m.root} using ${process.platform === "linux" ? "inotify" : "persistent FSEvents"}`);
           if(!roots.includes('/')||m.root==='/')scheduled?.ready(m.root);
           // A restart of the service is not lost data: drop only the marker the
           // previous helper left behind, keep gap/overlay problems.

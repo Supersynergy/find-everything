@@ -270,6 +270,10 @@ function detectKnownCacheBloat(root: string): BloatItem[] {
   const inScope = (target: string) =>
     rootNorm === "/" || target === rootNorm || target.startsWith(rootNorm + "/");
 
+  // XDG locations on Linux, Library locations on macOS.
+  const linux = process.platform === "linux";
+  const where = (mac: string, other: string) => path.join(home, linux ? other : mac);
+
   const specs: Array<{
     id: string;
     title: string;
@@ -283,7 +287,7 @@ function detectKnownCacheBloat(root: string): BloatItem[] {
     {
       id: "cache-homebrew",
       title: "Homebrew Download Cache",
-      path: path.join(home, "Library/Caches/Homebrew"),
+      path: where("Library/Caches/Homebrew", ".cache/Homebrew"),
       kind: "cache",
       safety: "safe_cache",
       reason: "Old Homebrew bottles & downloads — 100% safe to prune",
@@ -313,7 +317,7 @@ function detectKnownCacheBloat(root: string): BloatItem[] {
     {
       id: "cache-pnpm",
       title: "pnpm Content Store",
-      path: path.join(home, "Library/pnpm/store"),
+      path: where("Library/pnpm/store", ".local/share/pnpm/store"),
       kind: "cache",
       safety: "safe_cache",
       reason: "Unreferenced pnpm packages — prune removes only unused entries",
@@ -333,7 +337,7 @@ function detectKnownCacheBloat(root: string): BloatItem[] {
     {
       id: "cache-pip",
       title: "pip Wheel Cache",
-      path: path.join(home, "Library/Caches/pip"),
+      path: where("Library/Caches/pip", ".cache/pip"),
       kind: "cache",
       safety: "safe_cache",
       reason: "Downloaded Python wheels cached by pip — 100% safe to clear",
@@ -361,7 +365,7 @@ function detectKnownCacheBloat(root: string): BloatItem[] {
     {
       id: "cache-playwright",
       title: "Playwright Browser Binaries",
-      path: path.join(home, "Library/Caches/ms-playwright"),
+      path: where("Library/Caches/ms-playwright", ".cache/ms-playwright"),
       kind: "cache",
       safety: "safe_rebuild",
       reason: "Downloaded Chromium/Firefox/WebKit test browsers — reinstallable via playwright install",
@@ -369,11 +373,11 @@ function detectKnownCacheBloat(root: string): BloatItem[] {
     },
     {
       id: "cache-trash",
-      title: "macOS Trash",
-      path: path.join(home, ".Trash"),
+      title: linux ? "Trash" : "macOS Trash",
+      path: where(".Trash", ".local/share/Trash"),
       kind: "trash",
       safety: "review",
-      reason: "Files already moved to Trash — empty in Finder to reclaim immediately",
+      reason: linux ? "Files already moved to Trash — empty it in your file manager to reclaim immediately" : "Files already moved to Trash — empty in Finder to reclaim immediately",
       trashable: false,
     },
   ];

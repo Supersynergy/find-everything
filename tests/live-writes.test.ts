@@ -7,10 +7,8 @@ import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {Database} from 'bun:sqlite';
 import {socketRequest} from '../src/socket';
-// Live updates need macOS FSEvents.
-const macTest=process.platform==='darwin'?test:test.skip;
 
-macTest('duplicate removals and internal metadata stay quiet while membership, user metadata and subtree removals advance', {timeout:30000}, async()=>{
+test('duplicate removals and internal metadata stay quiet while membership, user metadata and subtree removals advance', {timeout:30000}, async()=>{
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-writes-')));
   const data=path.join(root,'cache'),helper=path.join(root,'events'),trigger=path.join(root,'packet');
   const cli=process.env.FE_TEST_CLI || process.execPath;
@@ -68,7 +66,7 @@ console.log(JSON.stringify({...packet,root,uuid:'fixture',cursor:String(last)}))
   }
 });
 
-macTest('live updates accept shallow .gg workspace files and reject deeper noise', {timeout:30000}, async()=>{
+test('live updates accept shallow .gg workspace files and reject deeper noise', {timeout:30000}, async()=>{
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-gg-live-')));
   const data=path.join(root,'cache'),helper=path.join(root,'events'),trigger=path.join(root,'packet');
   const cli=process.env.FE_TEST_CLI || process.execPath;

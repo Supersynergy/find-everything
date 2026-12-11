@@ -15,7 +15,7 @@ import { enrichMedia, repairMedia } from "./media";
 import { DEFAULT_SOCKET, socketRequest } from "./socket";
 import { QUERY_HELP,normalizeQuery } from "./smart-query";
 import { indexSounds, closeSoundWorker } from "./semantic";
-import { runtimeDir, semanticStatus } from "./semantic-worker";
+import { runtimeDir, semanticStatus, writableRuntimeDir } from "./semantic-worker";
 import { startLive } from "./live";
 import { serveLiveWorker } from './live-process';
 import {directoryListingChild,retryCommand} from './targeted-rescan';
@@ -358,10 +358,15 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
       if (rest[0] === "status") return void console.log(JSON.stringify(semanticStatus()));
       if (rest[0] === "setup") {
         if (!fs.existsSync(path.join(runtimeDir(), "setup.sh"))) throw new Error("Sound search runtime is not part of this package; set FE_SEMANTIC_RUNTIME to the runtime folder of a source checkout");
-        const child = setupProcess = track(spawn("bash", [path.join(runtimeDir(), "setup.sh")], { detached: process.platform !== "win32", stdio: "inherit" }));
-        const timer = setTimeout(stopSetup, 180000);
-        const code = await new Promise<number>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
-        clearTimeout(timer); setupProcess = undefined; if (code !== 0) throw new Error("Local sound setup failed; retry fe semantic setup"); return;
+        const child = setupProcess = track(spawn("bash", [path.join(writableRuntimeDir(), "setup.sh")], { detached: process.platform !== "win32", stdio: "inherit" }));
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; stopSetup(); }, 900000);
+        try {
+          const code = await new Promise<number>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+          if (timedOut) throw new Error("Sound setup timed out after 15 min; retry to reuse verified model weights");
+          if (code !== 0) throw new Error("Local sound setup failed; retry to reuse verified model weights");
+        } finally { clearTimeout(timer); if (setupProcess === child) setupProcess = undefined; }
+        return;
       }
       if (rest[0] !== "index") throw new Error("Usage: fe semantic setup|status|index");
       const { scope, opts } = selection(flags);

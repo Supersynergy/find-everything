@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Find Everything
+Comment=Instant local file search
+Exec=find-everything
+Icon=find-everything
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=search;find;files;
+StartupWMClass=find-everything
+Actions=toggle;
+
+[Desktop Action toggle]
+Name=Show or hide
+Exec=find-everything --toggle

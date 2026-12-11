@@ -8,8 +8,6 @@ import {once} from 'node:events';
 import {socketRequest} from '../src/socket';
 import {initDirectoryRetries} from '../src/targeted-rescan';
 import {Database} from 'bun:sqlite';
-// Live updates need macOS FSEvents.
-const macTest=process.platform==='darwin'?test:test.skip;
 function fixture(){
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-maint-'))),root=path.join(dir,'files'),data=path.join(dir,'data');fs.mkdirSync(root);fs.mkdirSync(data);
   const env={...process.env,FE_DATA_DIR:data,FE_CONFIG_DIR:path.join(dir,'config')};
@@ -85,7 +83,7 @@ test('durable count cache stays bounded and rejects invalid numeric counts',()=>
     assert.equal(result.n,128);assert.equal(result.invalid,null);
   }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
 });
-macTest('count cache filenames remain visible without a metadata feedback loop',async()=>{
+test('count cache filenames remain visible without a metadata feedback loop',async()=>{
   const f=fixture();let service:ReturnType<typeof spawn>|undefined;
   try{
     f.run('index',f.dir,'--name','demo','--exhaustive');f.run('prepare','--index','demo');

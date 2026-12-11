@@ -1,3 +1,11 @@
+## 0.3.60
+
+- Linux window app (`find-everything-app`, `.deb` and `.rpm`) with the layout, menus, actions, settings and Storage Inspector of the macOS app.
+- Linux live updates (`fe watch`, `fe serve --live`) through an inotify helper that speaks the same protocol as the macOS one; folders changed while it was off are re-read on start.
+- Linux: OCR through tesseract and poppler; `.docx`/`.odt` text without converters, `.rtf`/`.doc` through `unrtf`/`antiword`.
+- Linux: sound search can be set up from the packaged runtime sources.
+- Linux: the cleanup radar looks at the XDG cache and Trash locations.
+
 ## 0.3.59
 
 - Linux packages of the `fe` CLI: `.deb`, `.rpm`, `.apk`, Arch and `.tar.gz` for x86_64 and ARM64 (Arch: x86_64), built with nFPM (`bun run package-linux`).

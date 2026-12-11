@@ -127,9 +127,9 @@ fe deindex scope --index work --json
 
 <a id="linux"></a>
 
-## Linux (CLI, local API, MCP)
+## Linux (window app, CLI, local API, MCP)
 
-[Release v0.3.59](https://github.com/Supersynergy/find-everything/releases/tag/v0.3.59) ships `.deb`, `.rpm`, `.apk`, Arch and `.tar.gz` packages of the `fe` command line tool for x86_64 and ARM64. The window app and live updates are macOS only. Install, usage and limits: [docs/LINUX.md](docs/LINUX.md).
+Linux has a window app with the same layout and functions (`.deb`, `.rpm`) on top of the `fe` command line tool (`.deb`, `.rpm`, `.apk`, Arch, `.tar.gz`). Install, usage, differences and limits: [docs/LINUX.md](docs/LINUX.md).
 
 ---
 

@@ -7,10 +7,22 @@ import { findBin, track } from "./engine";
 import {dataDir} from './data-dir';
 
 export const MODEL_ID = "clap-htsat-q8:c28f2883575e590e04d3146ff0713c2448d691ba:10s-v1";
+export const PACKAGED_RUNTIME = "/usr/share/find-everything/runtime";
+/** Setup writes next to the worker, so a packaged runtime is first copied to a private folder. */
+export function writableRuntimeDir(): string {
+  const source = runtimeDir();
+  if (source !== PACKAGED_RUNTIME) return source;
+  const target = path.join(dataDir(), "semantic-runtime");
+  fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+  for (const name of ["worker.mjs", "package.json", "bun.lock", "setup.sh"]) fs.copyFileSync(path.join(source, name), path.join(target, name));
+  return target;
+}
 export function runtimeDir(): string {
   if (process.env.FE_SEMANTIC_RUNTIME) return path.resolve(process.env.FE_SEMANTIC_RUNTIME);
   const installed = path.join(dataDir(), "semantic-runtime");
   if (fs.existsSync(path.join(installed, "worker.mjs"))) return installed;
+  // Linux packages ship the runtime sources read-only; `fe semantic setup` copies them to the data folder.
+  if (process.platform === "linux" && fs.existsSync(path.join(PACKAGED_RUNTIME, "worker.mjs"))) return PACKAGED_RUNTIME;
   return path.resolve(__dirname, "../runtime");
 }
 export function semanticStatus() {

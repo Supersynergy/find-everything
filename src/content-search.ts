@@ -4,6 +4,7 @@ import {createInterface} from 'node:readline';
 import {execFile} from 'node:child_process';
 import {Database} from 'bun:sqlite';
 import {acquireLock,validateName} from './catalog';
+import {ocrDocument,officeText} from './linux-extract';
 import {INDEX_DIR,indexPathFor,scopePaths,findBin,track,matchesSize,compareSearchProperties,type EngineOpts,type ParsedQuery} from './engine';
 import {deltaFor,liveRevisionFor} from './delta';
 import {bodyTermGroups,wordMatch} from './query-match';
@@ -97,10 +98,11 @@ async function extract(file:string,deadline:number,signal?:AbortSignal,options:C
     const timeout=Math.max(1,Math.min(options.ocr?30000:5000,Math.floor(deadline-performance.now())));
     if(options.ocr&&(ext==='pdf'||IMAGE_EXTENSIONS.has(ext))){
       const helper=process.env.FE_CONTENT_HELPER??[path.join(path.dirname(fs.realpathSync(process.execPath)),'fe-content-probe'),path.resolve(__dirname,'../app/.build/fe-content-probe')].find(p=>fs.existsSync(p));
-      if(!helper)return {status:'ocr-unavailable',text:'',stat};
-      const result=JSON.parse(await converted(bytes,helper,['--ocr-json','--max-pages',String(options.maxPages??32)],timeout,signal));
+      const result=helper?JSON.parse(await converted(bytes,helper,['--ocr-json','--max-pages',String(options.maxPages??32)],timeout,signal))
+        :process.platform==='linux'?await ocrDocument(bytes,ext,options.maxPages??32,timeout,signal):null;
+      if(!result)return {status:'ocr-unavailable',text:'',stat};
       if(result.version!==1||typeof result.text!=='string'||!Array.isArray(result.pages)||!result.pages.length||result.pages.length>(options.maxPages??32)||result.pages.some((p:any,i:number)=>p.page!==i+1||!['ocr','embedded+ocr'].includes(p.method)))throw new Error('Invalid OCR evidence');
-      text=result.text;evidence={method:'vision-ocr',pages:result.pages,version:1};
+      text=result.text;evidence={method:helper?'vision-ocr':'tesseract-ocr',pages:result.pages,version:1};
     }else if(ext==='pdf') {
       const helper=process.env.FE_CONTENT_HELPER??[path.join(path.dirname(fs.realpathSync(process.execPath)),'fe-content-probe'),path.resolve(__dirname,'../app/.build/fe-content-probe')].find(p=>fs.existsSync(p));
       if(helper)text=await converted(bytes,helper,[],timeout,signal);
@@ -123,7 +125,11 @@ async function extract(file:string,deadline:number,signal?:AbortSignal,options:C
       }
     }
     else if(process.platform==='darwin')text=await converted(bytes,'/usr/bin/textutil',['-convert','txt','-format',ext,'-stdin','-stdout','-encoding','UTF-8','-noload','-nostore'],timeout,signal);
-    else return {status:'extractor-unavailable',text:'',stat};
+    else {
+      const office=process.platform==='linux'?await officeText(bytes,ext,timeout,signal):null;
+      if(office===null)return {status:'extractor-unavailable',text:'',stat};
+      text=office;
+    }
     if(Buffer.byteLength(text)>TEXT_LIMIT)return {status:'too-large',text:'',stat};
     if(!text.trim())return {status:'no-extractable-text',text:'',stat};
   }
@@ -194,7 +200,7 @@ export async function indexContents(index:string,maxFiles=500,seconds=60,signal?
         const stat=fs.lstatSync(file);
         const prior=store.query('SELECT details FROM extraction WHERE path=?').get(file) as {details:string}|null;
         const wantsOCR=options.ocr&&(path.extname(file).toLowerCase()==='.pdf'||IMAGE_EXTENSIONS.has(path.extname(file).slice(1).toLowerCase()));
-        if(cached?.status==='ok'&&sameFile(cached,stat)&&(!wantsOCR||prior&&JSON.parse(prior.details).method==='vision-ocr')) {
+        if(cached?.status==='ok'&&sameFile(cached,stat)&&(!wantsOCR||prior&&String(JSON.parse(prior.details).method).endsWith('-ocr'))) {
           reused++;if(cached.seen!==source.stamp)transaction(store,()=>{store.query('UPDATE files SET seen=? WHERE path=?').run(source.stamp,file);checkpoint();});return;
         }
       } catch(error) {if(!['ENOENT','EACCES','EPERM'].includes(errorCode(error)))throw error;}

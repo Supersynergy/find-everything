@@ -1,18 +1,21 @@
 # Find Everything on Linux
 
-Linux gets the `fe` command line tool, the local HTTP API and the MCP server. The native window app is macOS only.
+Two packages:
+
+- **`find-everything`** — the `fe` command line tool, local HTTP API and MCP server.
+- **`find-everything-app`** — the window app with the same layout and functions as on macOS. It needs the first package.
 
 ## Install
 
-Download the file for your system from the [releases page](https://github.com/Supersynergy/find-everything/releases/tag/v0.3.59). `x86_64` is Intel/AMD, `aarch64`/`arm64` is ARM.
+Download from the [releases page](https://github.com/Supersynergy/find-everything/releases). `x86_64`/`amd64` is Intel/AMD, `aarch64`/`arm64` is ARM.
 
-| System | Command |
-|---|---|
-| Debian, Ubuntu | `sudo apt install ./find-everything_0.3.59-1_amd64.deb` |
-| Fedora | `sudo dnf install ./find-everything-0.3.59-1.x86_64.rpm` |
-| Alpine | `sudo apk add --allow-untrusted ./find-everything_0.3.59-r1_x86_64.apk` |
-| Arch (x86_64) | `sudo pacman -U ./find-everything-0.3.59-1-x86_64.pkg.tar.zst` |
-| Other | unpack the `tar.gz`, copy `fe` into your `PATH`, install `fd`, `ripgrep`, `fzf` |
+| System | Window app | Command line only |
+|---|---|---|
+| Debian 12+, Ubuntu 22.04+ | `sudo apt install ./find-everything_*.deb ./find-everything-app_*.deb` | `sudo apt install ./find-everything_*.deb` |
+| Fedora | `sudo dnf install ./find-everything-[0-9]*.rpm ./find-everything-app-*.rpm` | `sudo dnf install ./find-everything-[0-9]*.rpm` |
+| Alpine | – | `sudo apk add --allow-untrusted ./find-everything_*.apk` |
+| Arch (x86_64) | – | `sudo pacman -U ./find-everything-*.pkg.tar.zst` |
+| Other | – | unpack the `tar.gz`, copy `fe` into your `PATH`, install `fd`, `ripgrep`, `fzf` |
 
 The packages are not signed with a repository key. Check the download first:
 
@@ -20,36 +23,56 @@ The packages are not signed with a repository key. Check the download first:
 sha256sum -c SHA256SUMS-linux.txt --ignore-missing
 ```
 
-## Use
+## Window app
+
+Start **Find Everything** from your application menu or run `find-everything`.
+
+- Keys are as on macOS with `Ctrl` instead of `⌘` and `Alt` instead of `⌥`. `Ctrl+/` shows them all.
+- **Alt+Space** shows and hides the window on X11. Wayland does not let apps grab keys: add a desktop shortcut that runs `find-everything --toggle`.
+- Closing the window keeps the app running; `Ctrl+Q` quits.
+- The tray icon needs a desktop with tray support (GNOME needs the AppIndicator extension).
+
+## Live updates
+
+Switch on **Settings → Indexes → Keep indexes up to date**, or run `fe watch`. The app package contains the inotify helper.
+
+- Folders changed while updates were off are re-read when they start again.
+- Large trees need more inotify watches, for example `sudo sysctl fs.inotify.max_user_watches=1048576`. Watching `/` is not practical; use `fe index --index all` instead.
+
+## Command line
 
 ```sh
 fe index --path ~/Documents --name docs   # build once
 fe search invoice --index docs            # search
-fe index --index docs                     # refresh
 fe                                        # interactive picker
 ```
 
-Indexes live in `~/.cache/findeverything`, saved folders in `~/.config/find-everything`, favorites in `~/.local/share/find-everything`.
+Indexes live in `~/.cache/findeverything`, saved folders in `~/.config/find-everything`, favorites and app settings in `~/.local/share/find-everything`.
 
 ## Optional tools
 
 | Feature | Needs |
 |---|---|
 | Text inside PDFs | `poppler-utils` |
+| OCR for scans and images | `tesseract-ocr` (plus language packs) and `poppler-utils` |
+| Text inside `.rtf` / `.doc` | `unrtf` / `antiword` (`.docx` and `.odt` need nothing) |
 | Audio and video properties | `ffmpeg` (`ffmpeg-free` on Fedora) |
-| `fe open` / `fe reveal` | `xdg-utils` and a desktop session |
+| Sound search | `nodejs`, `npm` or Bun, `ffmpeg`, then **Settings → Audio → Set up local sound model** |
 
-## Not available on Linux
+## Differences from macOS
 
-- Live updates (`fe watch`, `fe serve --live`). Refresh with `fe index`, for example from a systemd timer or cron.
-- Text inside `.doc` and `.rtf` files.
-- Sound search and meaning search: their extra runtimes are not part of the packages.
+- No privacy-settings shortcut: Linux file permissions apply directly.
+- **Share…** attaches the file to a new e-mail; there is no system share sheet.
+- Results show file-type badges instead of the desktop's own file icons.
+- File actions use the freedesktop standards (`xdg-open`, XDG Trash, `.desktop` apps).
 
 ## Build the packages
 
-On macOS, with Bun and [nFPM](https://nfpm.goreleaser.com/) installed:
+On macOS with Docker (OrbStack), Bun and [nFPM](https://nfpm.goreleaser.com/):
 
 ```sh
 bun install --frozen-lockfile
-bun run package-linux    # writes release-artifacts/linux/
+bun run package-linux              # CLI packages
+bun linux-app/scripts/build.ts     # window app
+bash scripts/check-linux-app.sh    # install it in a container and drive the window
 ```

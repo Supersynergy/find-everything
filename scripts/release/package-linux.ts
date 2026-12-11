@@ -34,8 +34,8 @@ const targets=[
 ];
 
 const dependencies={
-  deb:{depends:['fd-find','ripgrep','fzf'],recommends:['xdg-utils','poppler-utils','ffmpeg']},
-  rpm:{depends:['fd-find','ripgrep','fzf'],recommends:['xdg-utils','poppler-utils','ffmpeg-free']},
+  deb:{depends:['fd-find','ripgrep','fzf'],recommends:['xdg-utils','poppler-utils','ffmpeg','tesseract-ocr','unrtf','antiword']},
+  rpm:{depends:['fd-find','ripgrep','fzf'],recommends:['xdg-utils','poppler-utils','ffmpeg-free','tesseract','unrtf','antiword']},
   apk:{depends:['fd','ripgrep','fzf','libgcc','libstdc++']},
   archlinux:{depends:['fd','ripgrep','fzf']},
 };
@@ -72,6 +72,8 @@ for(const target of targets){
         entry(completions.zsh,zsh),
         entry(completions.fish,'/usr/share/fish/vendor_completions.d/fe.fish'),
         ...docs.map(doc=>entry(path.join(root,doc),`/usr/share/doc/find-everything/${path.basename(doc)}`)),
+        // Sources of the optional sound search; `fe semantic setup` installs their dependencies per user.
+        ...['worker.mjs','package.json','bun.lock','setup.sh'].map(f=>entry(path.join(root,'runtime',f),`/usr/share/find-everything/runtime/${f}`)),
         // Minimal images strip /usr/share/doc, so the license also goes where each distro keeps it.
         entry(path.join(root,'LICENSE'),format==='deb'?'/usr/share/doc/find-everything/copyright':'/usr/share/licenses/find-everything/LICENSE'),
       ],

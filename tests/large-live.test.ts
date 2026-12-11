@@ -6,8 +6,6 @@ import path from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
 import {Database} from 'bun:sqlite';
 import {socketRequest} from '../src/socket';
-// Live updates need macOS FSEvents.
-const macTest=process.platform==='darwin'?test:test.skip;
 
 test('a prepared lookup catches up with more than 100000 deltas and deletes only the selected Unicode subtree',{timeout:120000},()=>{
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-large-delta-'))),root=path.join(dir,'files'),cache=path.join(dir,'cache');fs.mkdirSync(root);
@@ -30,7 +28,7 @@ test('a prepared lookup catches up with more than 100000 deltas and deletes only
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 
-macTest('live updates retain CR/LF names and accept a new path beyond the old overlay cap',{timeout:30000},async()=>{
+test('live updates retain CR/LF names and accept a new path beyond the old overlay cap',{timeout:30000},async()=>{
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-live-overflow-'))),root=path.join(dir,'files'),cache=path.join(dir,'cache');fs.mkdirSync(root);
   const helper=path.join(dir,'events'),env={...process.env,FE_DATA_DIR:cache,FE_CONFIG_DIR:path.join(dir,'config'),FE_EVENTS_HELPER:helper};
   const exe=process.env.FE_TEST_CLI||process.execPath,prefix=process.env.FE_TEST_CLI?[]:[path.resolve('src/cli.ts')];
