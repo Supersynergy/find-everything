@@ -35,7 +35,7 @@ swiftc -parse-as-library -D FE_NATIVE_TESTS "${model_sources[@]}" "$FE_KEYBOARD_
 "$FE_KEYBOARD_EVIDENCE/content-test"
 swiftc -parse-as-library -D FE_NATIVE_TESTS "${model_sources[@]}" "$FE_KEYBOARD_EVIDENCE/model-source.swift" tests/native/indexing.swift -o "$FE_KEYBOARD_EVIDENCE/indexing-test"
 "$FE_KEYBOARD_EVIDENCE/indexing-test"
-swiftc app/Sources/FindEverything/Presentation.swift tests/native-design/main.swift -o "$FE_KEYBOARD_EVIDENCE/presentation-test"
+swiftc app/Sources/FindEverything/Presentation.swift app/Sources/FindEverything/AppTheme.swift tests/native-design/main.swift -o "$FE_KEYBOARD_EVIDENCE/presentation-test"
 "$FE_KEYBOARD_EVIDENCE/presentation-test"
 swiftc app/Sources/FindEverything/VirtualResults.swift app/Sources/FindEverything/WarmResults.swift tests/virtual/main.swift -o "$FE_KEYBOARD_EVIDENCE/virtual-test"
 "$FE_KEYBOARD_EVIDENCE/virtual-test"
