@@ -7,7 +7,8 @@ import { findBin, track } from "./engine";
 import {dataDir} from './data-dir';
 
 export const MODEL_ID = "clap-htsat-q8:c28f2883575e590e04d3146ff0713c2448d691ba:10s-v1";
-export const PACKAGED_RUNTIME = "/usr/share/find-everything/runtime";
+// Next to the executable: /usr/share for the packages, inside the mount folder for the AppImage.
+export const PACKAGED_RUNTIME = path.resolve(path.dirname(process.execPath), "../share/find-everything/runtime");
 /** Setup writes next to the worker, so a packaged runtime is first copied to a private folder. */
 export function writableRuntimeDir(): string {
   const source = runtimeDir();

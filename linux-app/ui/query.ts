@@ -133,3 +133,6 @@ export function relTime(ms: number, now = Date.now()): string {
   if (s < 31 * 86400) return `${Math.floor(s / (7 * 86400))}w`;
   return new Date(ms).toISOString().slice(0, 10);
 }
+
+/** Quick filter bar: label, query key, value. */
+export const CHIPS: [string, string, string][] = [['Newest','sort','new'],['Today','dm','today'],['7 Days','dm','7d'],['Apps','type','app'],['Docs','type','doc'],['Images','type','image'],['Audio','type','audio'],['Video','type','video'],['Code','type','code'],['Archives','type','zip'],['Models','type','model'],['>100 MB','size','>100m'],['Largest','sort','big'],['Stale >90d','dm','>90d']];

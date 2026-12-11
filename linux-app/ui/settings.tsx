@@ -4,6 +4,7 @@ import { backend } from './backend';
 import { Icon } from './icons';
 import { scopeLabel, type Display, type Model } from './model';
 import * as Q from './query';
+import { DEFAULT_THEME, isHex, PRESETS, presetName } from './theme';
 
 const PAGES = ['Appearance', 'Search', 'Opening', 'Indexes', 'Audio', 'Help'];
 
@@ -20,6 +21,13 @@ export function Settings({ m }: { m: Model }) {
     <label class="row">{label}<input class="grow" type="range" aria-label={label} min={min} max={max} step={step} value={m.display[key]} onInput={e => m.setDisplay({ [key]: Number(e.currentTarget.value) })} /><span class="mono">{m.display[key]} pt</span></label>;
   const select = <T extends string | number>(label: string, value: T, options: [T, string][], change: (v: T) => void) =>
     <label class="row">{label}<select aria-label={label} value={String(value)} onChange={e => change(options.find(o => String(o[0]) === e.currentTarget.value)![0])}>{options.map(([v, text]) => <option key={String(v)} value={String(v)}>{text}</option>)}</select></label>;
+  const color = (label: string, key: 'themeAccent' | 'themeAccent2') => <div class="row">
+    <span class="field">{label}</span>
+    <input type="color" aria-label={label + ' swatch'} value={m.display[key]} onInput={e => m.setDisplay({ [key]: e.currentTarget.value })} />
+    <input class="hex mono" aria-label={label} maxLength={7} spellcheck={false} value={m.display[key]} onInput={e => { const v = e.currentTarget.value.trim().toLowerCase(); if (isHex(v)) m.setDisplay({ [key]: v }); }} />
+  </div>;
+  const range = (label: string, key: 'themeTint' | 'themeRadius', max: number, unit: string) =>
+    <label class="row"><span class="field">{label}</span><input class="grow" type="range" aria-label={label} min={0} max={max} step={1} value={m.display[key]} onInput={e => m.setDisplay({ [key]: Number(e.currentTarget.value) })} /><span class="mono">{m.display[key]}{unit}</span></label>;
   const note = (text: string) => <p class="note">{text}</p>;
   const button = (label: string, run: () => void, disabled = false) => <button disabled={disabled} onClick={run}>{label}</button>;
   const busy = m.indexing;
@@ -31,9 +39,21 @@ export function Settings({ m }: { m: Model }) {
       <div class="scroll">
         {page === 'Appearance' && <>
           <div class="row">Theme<div class="segmented grow">{(['system', 'light', 'dark'] as const).map(t => <button key={t} class={m.display.appearance === t ? 'active' : ''} onClick={() => m.setDisplay({ appearance: t })}>{t[0].toUpperCase() + t.slice(1)}</button>)}</div></div>
+          <div class="row wrap themes" role="radiogroup" aria-label="Color theme"><span class="field">Color theme</span>
+            {PRESETS.map(([name, a, b, outlines]) => <button key={name} role="radio" aria-checked={presetName(m.display) === name} class={'swatch' + (presetName(m.display) === name ? ' chosen' : '')} onClick={() => m.setDisplay({ themeAccent: a, themeAccent2: b, gradientOutlines: outlines })}>
+              <i style={{ background: `linear-gradient(135deg, ${a}, ${b})` }} />{name}</button>)}
+          </div>
+          {color('Accent color', 'themeAccent')}
+          {color('Gradient color', 'themeAccent2')}
+          {range('Background tint', 'themeTint', 16, ' %')}
+          {range('Corner radius', 'themeRadius', 14, ' px')}
+          <div class="row">{display('Gradient outlines', 'gradientOutlines')}<span class="grow" />{button('Reset theme', () => m.setDisplay({ ...DEFAULT_THEME }))}</div>
+          <hr />
           {slider('Text size', 'fontSize', 12, 17, 1)}
           {slider('Name column', 'nameColumnWidth', 120, 560, 10)}
-          {display('Compact rows', 'compact')}{display('Quick filter bar', 'showQuickFilters')}{display('Alternating row backgrounds', 'stripedRows')}{display('File icons', 'showIcons')}{view('Keyboard hints', 'keyboardHints')}
+          {display('Compact rows', 'compact')}{display('Quick filter bar', 'showQuickFilters')}
+          <details><summary>Quick filters</summary><div class="row wrap">{Q.CHIPS.map(([label]) => <span key={label}>{toggle(label, !m.display.hiddenFilters.includes(label), on => m.setDisplay({ hiddenFilters: on ? m.display.hiddenFilters.filter(l => l !== label) : [...m.display.hiddenFilters, label] }))}</span>)}</div></details>
+          {display('Alternating row backgrounds', 'stripedRows')}{display('File icons', 'showIcons')}{view('Keyboard hints', 'keyboardHints')}
           <b>Result columns</b>
           <div class="row">{display('Path', 'showPath')}{display('Type', 'showType')}{display('Size', 'showSize')}{display('Modified', 'showModified')}</div>
           {toggle('Preview pane', m.showDetail, () => m.toggleDetail())}
@@ -110,7 +130,7 @@ export function Settings({ m }: { m: Model }) {
           <b>Keyboard & access</b>
           <p class="pre">{'Ctrl+, Settings · Space Quick Look · Return Open\nCtrl-click / Shift-click Select multiple · Shift+↑/↓ Extend selection\nCtrl+↵ Open folder · Ctrl+C Copy paths · Right-click more actions\nCtrl+Alt+F Search in the selected folder · keeps other filters'}</p>
           {button('All keyboard shortcuts', () => m.set({ showOptions: false, showHelp: true }))}
-          <hr />{note(`Alt+Space shows and hides the window on X11.${m.env.session === 'wayland' ? ' On Wayland, bind a desktop shortcut to: find-everything --toggle' : ' On Wayland, bind a desktop shortcut to: find-everything --toggle'}`)}
+          <hr />{note(`Alt+Space shows and hides the window on X11. On Wayland, bind a desktop shortcut to: ${m.env.launcher ?? 'find-everything'} --toggle`)}
           {note('Files outside configured roots, excluded folders and locations without permission are outside the current index.')}
           <hr /><div class="row"><span class="note grow">Find Everything · Made by SuperSynergy</span><button class="link" onClick={() => backend.openUrl('https://github.com/Supersynergy')}>SuperSynergy</button><button class="link" onClick={() => backend.openUrl('https://github.com/Supersynergy/find-everything')}>Repository</button></div>
         </>}

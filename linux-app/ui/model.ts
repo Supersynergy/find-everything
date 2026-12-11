@@ -2,6 +2,7 @@
 import { useLayoutEffect, useReducer } from 'preact/hooks';
 import { backend, listen, type DesktopApp, type Env, type Stat } from './backend';
 import * as Q from './query';
+import { DEFAULT_THEME, type ThemeSettings } from './theme';
 
 export const PAGE = 200;
 // The service drops requests older than the client's newest one, so every window needs its own id.
@@ -9,13 +10,13 @@ const CLIENT = 'linux-' + crypto.randomUUID().slice(0, 12);
 export interface Item { path: string; name: string; size?: number; mtime?: number; dir?: boolean }
 export interface ScopeInfo { name: string; paths: string[]; count?: number; stale: boolean; exists: boolean }
 export interface SavedSearch { id: string; query: string; index: string }
-export interface Display { appearance: 'system' | 'light' | 'dark'; compact: boolean; showPath: boolean; showType: boolean; showSize: boolean; showModified: boolean; showIcons: boolean; stripedRows: boolean; groupResults: boolean; habitRanking: boolean; rememberHistory: boolean; fontSize: number; debounceMs: number; nameColumnWidth: number; showQuickFilters: boolean; autoCatchUpMinutes: number }
+export interface Display extends ThemeSettings { hiddenFilters: string[]; appearance: 'system' | 'light' | 'dark'; compact: boolean; showPath: boolean; showType: boolean; showSize: boolean; showModified: boolean; showIcons: boolean; stripedRows: boolean; groupResults: boolean; habitRanking: boolean; rememberHistory: boolean; fontSize: number; debounceMs: number; nameColumnWidth: number; showQuickFilters: boolean; autoCatchUpMinutes: number }
 export interface IndexProgress { phase: 'scan' | 'prepare' | 'complete'; files: number; bytesRead?: number; totalBytes?: number; paused: boolean }
 export interface Dialog { title: string; message?: string; ok?: string; cancel?: string; danger?: boolean; checkbox?: string; rows?: [string, string][]; options?: { label: string; value: string }[]; done: (result: { ok: boolean; checked: boolean; choice?: string }) => void }
 interface Reply { paths: string[]; properties?: { path: string; size?: number; mtime?: number; dir?: number }[]; coverage?: { matched: number | null; metadataUnknown?: number | null }; snapshotId?: string; warnings?: string[]; normalizedQuery?: string; provisional?: boolean; semantic?: boolean }
 export interface Action { title: string; hint: string; run: () => void; needsItem?: boolean }
 
-const DEFAULT_DISPLAY: Display = { appearance: 'system', compact: true, showPath: true, showType: true, showSize: true, showModified: true, showIcons: true, stripedRows: true, groupResults: false, habitRanking: true, rememberHistory: true, fontSize: 13, debounceMs: 0, nameColumnWidth: 240, showQuickFilters: true, autoCatchUpMinutes: 15 };
+const DEFAULT_DISPLAY: Display = { ...DEFAULT_THEME, hiddenFilters: [], appearance: 'system', compact: true, showPath: true, showType: true, showSize: true, showModified: true, showIcons: true, stripedRows: true, groupResults: false, habitRanking: true, rememberHistory: true, fontSize: 13, debounceMs: 0, nameColumnWidth: 240, showQuickFilters: true, autoCatchUpMinutes: 15 };
 const DEFAULT_VIEW: Q.ViewOptions = { includeFileContents: false, hideSystem: false, hideGenerated: false, hideHidden: false, hideNoise: false, refreshSeconds: 5, autoplayPreview: false, cacheMiB: 32, keyboardHints: true };
 export const SYSTEM_SCOPES = ['all', 'home', 'downloads', 'documents', 'applications'];
 const BUILTIN = [...SYSTEM_SCOPES, 'custom'];

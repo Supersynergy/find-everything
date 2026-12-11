@@ -64,8 +64,7 @@ struct ScopePickerButton: View {
       .padding(.vertical, 5)
       .frame(minWidth: 112, maxWidth: 185, alignment: .leading)
       .background(palette.paper)
-      .cornerRadius(6)
-      .overlay(RoundedRectangle(cornerRadius: 6).stroke(m.showScopePicker ? palette.selection : palette.border, lineWidth: 1))
+      .themedOutline(palette, focused: m.showScopePicker)
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Search scope: \(m.scope.label)")
@@ -381,14 +380,7 @@ struct QuickFilterChip: Identifiable {
   let icon: String
   let key: String
   let value: String
-}
-
-struct QuickFilterBar: View {
-  @EnvironmentObject var m: Model
-  @Environment(\.colorScheme) var scheme
-  private var palette: SearchPalette { .forScheme(scheme) }
-
-  private let chips: [QuickFilterChip] = [
+  static let all: [QuickFilterChip] = [
     QuickFilterChip(id: "recent", label: "Newest", icon: "clock", key: "sort", value: "new"),
     QuickFilterChip(id: "today", label: "Today", icon: "sun.max", key: "dm", value: "today"),
     QuickFilterChip(id: "week", label: "7 Days", icon: "calendar", key: "dm", value: "7d"),
@@ -404,6 +396,14 @@ struct QuickFilterBar: View {
     QuickFilterChip(id: "biggest", label: "Largest", icon: "arrow.up.circle", key: "sort", value: "big"),
     QuickFilterChip(id: "stale", label: "Stale >90d", icon: "clock.arrow.circlepath", key: "dm", value: ">90d"),
   ]
+}
+
+struct QuickFilterBar: View {
+  @EnvironmentObject var m: Model
+  @Environment(\.colorScheme) var scheme
+  private var palette: SearchPalette { .forScheme(scheme) }
+
+  private var chips: [QuickFilterChip] { QuickFilterChip.all }
 
   private func isActive(_ chip: QuickFilterChip) -> Bool {
     guard let current = SearchQueryOptions.value(chip.key, in: m.query)?.lowercased() else { return false }
@@ -420,7 +420,7 @@ struct QuickFilterBar: View {
     HStack(spacing: 6) {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 5) {
-          ForEach(chips) { chip in
+          ForEach(chips.filter { !m.display.hiddenFilters.contains($0.label) }) { chip in
             let active = isActive(chip)
             Button {
               m.toggleQuickFilter(key: chip.key, value: chip.value)
@@ -433,10 +433,10 @@ struct QuickFilterBar: View {
               }
               .padding(.horizontal, 8)
               .padding(.vertical, 3)
-              .background(active ? palette.selection : palette.paper)
+              .background(active ? AnyShapeStyle(palette.fill) : AnyShapeStyle(palette.paper))
               .foregroundStyle(active ? Color.white : palette.text)
               .cornerRadius(12)
-              .overlay(RoundedRectangle(cornerRadius: 12).stroke(active ? palette.selection : palette.border, lineWidth: 1))
+              .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(active ? Color.clear : palette.border.opacity(0.55), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Filter: \(chip.label)")

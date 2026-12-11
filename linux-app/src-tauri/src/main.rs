@@ -47,11 +47,57 @@ fn socket_path() -> PathBuf {
     index_dir().join("run/search.sock")
 }
 fn which(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    // The user's own programs come before anything the AppImage brings.
+    if let Some(app) = appdir() {
+        dirs.sort_by_key(|d| d.starts_with(&app));
+    }
+    dirs.into_iter().map(|d| d.join(name)).find(|f| f.is_file())
+}
+/// Inside the AppImage: its mount folder. Installed packages have none.
+fn appdir() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE")?;
+    std::env::var_os("APPDIR").map(PathBuf::from).filter(|d| d.is_absolute())
+}
+/// A program of the user's system. It must not inherit the AppImage's libraries and GTK settings.
+fn system_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(program);
+    let Some(dir) = appdir() else { return c };
+    let dir = dir.to_string_lossy().into_owned();
+    // The AppImage runs inside its own folder; children start where the user started it.
+    c.current_dir(std::env::var_os("OWD").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(home));
+    for (key, value) in std::env::vars_os() {
+        // Set by the AppImage launcher for this app only.
+        if ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_THEME"].iter().any(|k| key == *k) {
+            c.env_remove(&key);
+        } else if let Some(value) = value.to_str().filter(|v| v.contains(&dir)) {
+            let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !p.starts_with(&dir)).collect();
+            if kept.is_empty() { c.env_remove(&key) } else { c.env(&key, kept.join(":")) };
+        }
+    }
+    c
 }
 fn fe_binary() -> PathBuf {
-    std::env::var_os("FE_BIN").map(PathBuf::from).or_else(|| which("fe")).unwrap_or_else(|| "/usr/bin/fe".into())
+    std::env::var_os("FE_BIN")
+        .map(PathBuf::from)
+        .or_else(|| appdir().map(|d| d.join("usr/bin/fe")))
+        .or_else(|| which("fe"))
+        .unwrap_or_else(|| "/usr/bin/fe".into())
+}
+/// The `fe` core. The AppImage brings its own, with its search tools as a fallback after the user's.
+fn fe_process() -> Command {
+    let mut c = system_command(fe_binary());
+    if let Some(dir) = appdir() {
+        let mut path: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).filter(|d| !d.starts_with(&dir)).collect())
+            .unwrap_or_default();
+        path.push(dir.join("usr/bin"));
+        if let Ok(joined) = std::env::join_paths(path) {
+            c.env("PATH", joined);
+        }
+        c.env("FE_EVENTS_HELPER", dir.join("usr/lib/find-everything/fe-events"));
+    }
+    c
 }
 
 #[tauri::command]
@@ -60,6 +106,8 @@ fn env_info() -> Value {
     json!({
         "home": home(), "fe": fe_binary(), "feFound": fe_binary().is_file(), "tools": tools,
         "dataDir": data_dir(), "session": std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),
+        // What a desktop shortcut has to run.
+        "launcher": std::env::var("APPIMAGE").unwrap_or_else(|_| "find-everything".into()),
     })
 }
 
@@ -74,7 +122,7 @@ fn fe_command(args: &[String]) -> Reply<Command> {
     if !SUBCOMMANDS.contains(&first) {
         return Err(format!("Unsupported command: {first}"));
     }
-    let mut c = Command::new(fe_binary());
+    let mut c = fe_process();
     c.args(args);
     Ok(c)
 }
@@ -177,7 +225,7 @@ fn ensure_service(state: &App) -> Reply<()> {
     if slot.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
         return Ok(());
     }
-    let mut c = Command::new(fe_binary());
+    let mut c = fe_process();
     c.arg("serve").arg("--socket").arg(&socket).arg("--parent");
     if state.live.load(Ordering::SeqCst) {
         c.arg("--live");
@@ -312,7 +360,7 @@ fn media_url(path: String) -> Reply<Option<String>> {
         "webm" => "video/webm",
         "pdf" => {
             let Some(tool) = which("pdftoppm") else { return Ok(None) };
-            let out = Command::new(tool).args(["-png", "-f", "1", "-l", "1", "-r", "80", "-singlefile"]).arg(&path).output().map_err(text)?;
+            let out = system_command(tool).args(["-png", "-f", "1", "-l", "1", "-r", "80", "-singlefile"]).arg(&path).output().map_err(text)?;
             return Ok(out.status.success().then(|| format!("data:image/png;base64,{}", base64(&out.stdout))));
         }
         _ => return Ok(None),
@@ -345,14 +393,14 @@ fn open_paths(paths: Vec<String>, app: Option<String>) -> Reply<()> {
             if !id.ends_with(".desktop") || id.contains('/') {
                 return Err("Invalid application".into());
             }
-            let mut c = Command::new(tool("gtk-launch", "package libgtk-3-bin")?);
+            let mut c = system_command(tool("gtk-launch", "package libgtk-3-bin")?);
             c.arg(id.trim_end_matches(".desktop")).args(&paths);
             detach(c)
         }
         None => {
             let opener = tool("xdg-open", "package xdg-utils")?;
             for p in paths {
-                let mut c = Command::new(&opener);
+                let mut c = system_command(&opener);
                 c.arg(p);
                 detach(c)?;
             }
@@ -366,7 +414,7 @@ fn open_url(url: String) -> Reply<()> {
     if !url.starts_with("https://") {
         return Err("Only https links".into());
     }
-    let mut c = Command::new(tool("xdg-open", "package xdg-utils")?);
+    let mut c = system_command(tool("xdg-open", "package xdg-utils")?);
     c.arg(url);
     detach(c)
 }
@@ -410,7 +458,7 @@ fn apps_for(path: Option<String>) -> Reply<Vec<DesktopApp>> {
     let apps = desktop_apps();
     let Some(path) = path else { return Ok(apps) };
     let mime = which("xdg-mime")
-        .and_then(|t| Command::new(t).args(["query", "filetype", &path]).output().ok())
+        .and_then(|t| system_command(t).args(["query", "filetype", &path]).output().ok())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
     let matching: Vec<DesktopApp> =
@@ -438,7 +486,7 @@ fn reveal(paths: Vec<String>) -> Reply<()> {
     }
     if let Some(dbus) = which("dbus-send") {
         let uris: Vec<String> = paths.iter().map(|p| file_uri(p)).collect();
-        let ok = Command::new(dbus)
+        let ok = system_command(dbus)
             .args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
             .arg(format!("array:string:{}", uris.join(",")))
             .arg("string:")
@@ -451,7 +499,7 @@ fn reveal(paths: Vec<String>) -> Reply<()> {
         }
     }
     let parent = Path::new(&paths[0]).parent().unwrap_or(Path::new("/"));
-    let mut c = Command::new(tool("xdg-open", "package xdg-utils")?);
+    let mut c = system_command(tool("xdg-open", "package xdg-utils")?);
     c.arg(parent);
     detach(c)
 }
@@ -485,7 +533,7 @@ fn duplicate(path: String) -> Reply<String> {
         if target.exists() {
             continue;
         }
-        let ok = Command::new("cp").args(["-a", "--no-clobber", "--"]).arg(p).arg(&target).status().map_err(text)?.success();
+        let ok = system_command("cp").args(["-a", "--no-clobber", "--"]).arg(p).arg(&target).status().map_err(text)?.success();
         return if ok { Ok(target.display().to_string()) } else { Err("Duplicate failed".into()) };
     }
     Err("Duplicate failed".into())
@@ -516,7 +564,7 @@ fn share(path: String) -> Reply<()> {
     if !Path::new(&path).is_file() {
         return Err("Only files can be shared".into());
     }
-    let mut c = Command::new(tool("xdg-email", "package xdg-utils")?);
+    let mut c = system_command(tool("xdg-email", "package xdg-utils")?);
     c.arg("--attach").arg(path);
     detach(c)
 }
@@ -529,7 +577,7 @@ fn terminal(dir: String) -> Reply<()> {
             .iter()
             .find_map(|t| which(t))
     });
-    let mut c = Command::new(found.ok_or("No terminal emulator found; set $TERMINAL")?);
+    let mut c = system_command(found.ok_or("No terminal emulator found; set $TERMINAL")?);
     c.current_dir(dir);
     detach(c)
 }
@@ -548,7 +596,7 @@ fn copy_files(paths: Vec<String>) -> Reply<()> {
     let uris: Vec<String> = paths.iter().map(|p| file_uri(p)).collect();
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let c = if wayland && which("wl-copy").is_some() {
-        let mut c = Command::new("wl-copy");
+        let mut c = system_command("wl-copy");
         c.args(["--type", "text/uri-list"]);
         c
     } else {
@@ -590,7 +638,7 @@ fn run_clean(command: String) -> Reply<String> {
     if !CLEAN.contains(&command.as_str()) && command != "brew cleanup --prune=all" {
         return Err("Blocked unrecognized cleanup command.".into());
     }
-    let out = Command::new("bash").args(["-lc", &command]).stdin(Stdio::null()).output().map_err(text)?;
+    let out = system_command("bash").args(["-lc", &command]).stdin(Stdio::null()).output().map_err(text)?;
     let message = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let message: String = message.trim().chars().take(2000).collect();
     if out.status.success() { Ok(message) } else { Err(message) }
@@ -598,7 +646,7 @@ fn run_clean(command: String) -> Reply<String> {
 
 #[tauri::command(async)]
 fn pum_status() -> Reply<String> {
-    let out = Command::new(tool("pum", "optional")?).arg("status").stdin(Stdio::null()).output().map_err(text)?;
+    let out = system_command(tool("pum", "optional")?).arg("status").stdin(Stdio::null()).output().map_err(text)?;
     Ok(String::from_utf8_lossy(&out.stdout).lines().take(40).collect::<Vec<_>>().join("\n"))
 }
 

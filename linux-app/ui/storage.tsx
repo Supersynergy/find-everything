@@ -5,6 +5,8 @@ import { Icon } from './icons';
 import { baseName, type Model } from './model';
 import { humanSize, relTime } from './query';
 
+const count = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`;
+
 interface Row { path: string; name: string; isDir: boolean; bytes: number; files: number; share: number; staleBytes: number; category: string }
 interface FileRow { path: string; name: string; parent: string; bytes: number; mtimeMs: number; category: string; ageDays?: number }
 interface Report {
@@ -78,7 +80,7 @@ export function Storage({ m }: { m: Model }) {
       return <>
         <div class="row"><input class="grow" aria-label="Filter visible folders" placeholder="Filter visible folders…" value={filter} onInput={e => setFilter(e.currentTarget.value)} /><span class="muted">Click any folder to drill down instantly</span></div>
         {map ? <div class="treemap">{rows.slice(0, 18).map((f, i) => <button key={f.path} class={'tile c' + (i % 8)} style={{ flexGrow: Math.max(1, f.bytes) }} title={`${f.path} · ${humanSize(f.bytes)}`} onClick={() => f.isDir ? run({ root: f.path }) : backend.reveal([f.path])}><b>{f.name}</b><span>{humanSize(f.bytes)}</span><small>{percent(f.share)}</small></button>)}</div>
-          : <ul>{rows.map(f => <li key={f.path}><Icon name={f.isDir ? 'folder' : 'doc'} /><span class="grow"><button class="link" onClick={() => f.isDir ? run({ root: f.path }) : backend.reveal([f.path])}>{f.name}</button>{f.staleBytes > f.bytes / 2 && f.bytes >= 50 << 20 && <em>Mostly stale</em>}<small>{f.files.toLocaleString()} files{f.isDir ? '' : ' · ' + f.category}</small></span>{bar(f.share)}<span class="num">{percent(f.share)}</span><span class="num">{humanSize(f.bytes)}</span>{reveal(f.path)}{bin(f.name, [f.path])}</li>)}</ul>}
+          : <ul>{rows.map(f => <li key={f.path}><Icon name={f.isDir ? 'folder' : 'doc'} /><span class="grow"><button class="link" onClick={() => f.isDir ? run({ root: f.path }) : backend.reveal([f.path])}>{f.name}</button>{f.staleBytes > f.bytes / 2 && f.bytes >= 50 << 20 && <em>Mostly stale</em>}<small>{count(f.files, 'file')}{f.isDir ? '' : ' · ' + f.category}</small></span>{bar(f.share)}<span class="num">{percent(f.share)}</span><span class="num">{humanSize(f.bytes)}</span>{reveal(f.path)}{bin(f.name, [f.path])}</li>)}</ul>}
       </>;
     }
     if (mode === 'bloat') return <>
@@ -105,7 +107,7 @@ export function Storage({ m }: { m: Model }) {
     }
     if (mode === 'types') return <div class="split">
       <ul><li><b>Categories</b></li>{r.categories.map(c => <li key={c.id}><span class="grow"><button class="link" title="Search this category in the main window" onClick={() => { m.set({ showStorage: false }); m.replaceQuery(c.searchQuery); }}>{c.label}</button><small>{c.files.toLocaleString()} files</small></span>{bar(c.share)}<span class="num">{humanSize(c.bytes)}</span></li>)}</ul>
-      <ul><li><b>Extensions</b></li>{r.extensions.map(x => <li key={x.ext}><span class="grow">{x.ext || '(none)'}<small>{x.files.toLocaleString()} files</small></span>{bar(x.share)}<span class="num">{humanSize(x.bytes)}</span></li>)}</ul>
+      <ul><li><b>Extensions</b></li>{r.extensions.map(x => <li key={x.ext}><span class="grow">{x.ext || '(none)'}<small>{count(x.files, 'file')}</small></span>{bar(x.share)}<span class="num">{humanSize(x.bytes)}</span></li>)}</ul>
     </div>;
     const v = r.volume, used = v.totalBytes ? v.usedBytes / v.totalBytes : 0;
     return <div class="volume"><h3>Volume Capacity</h3><div class="share wide"><i style={{ width: used * 100 + '%' }} /></div><dl><dt>Total</dt><dd>{humanSize(v.totalBytes)}</dd><dt>Used</dt><dd>{humanSize(v.usedBytes)}</dd><dt>Available</dt><dd>{humanSize(v.availableBytes)}</dd><dt>Free</dt><dd>{humanSize(v.freeBytes)}</dd></dl>
@@ -122,7 +124,7 @@ export function Storage({ m }: { m: Model }) {
       {running ? <button onClick={() => backend.jobSignal('space', 'stop')}>Stop</button> : <button class="primary" onClick={() => run({ root: draft })}>Analyze</button>}</div>
     <div class="row crumbs">{crumbs.map(([label, path]) => <button key={path} class="link" onClick={() => run({ root: path })}>{label}</button>)}<span class="grow" />{quick.map(([label, path]) => <button key={label} class={root === path ? 'active' : ''} onClick={() => run({ root: path })}>{label}</button>)}</div>
     {report && <div class="cards">
-      {card('Analyzed Size', humanSize(report.summary.totalBytes), `${report.summary.fileCount.toLocaleString()} files · ${report.summary.folderCount} items`, 'folders')}
+      {card('Analyzed Size', humanSize(report.summary.totalBytes), `${count(report.summary.fileCount, 'file')} · ${count(report.summary.folderCount, 'item')}`, 'folders')}
       {card('Reclaimable Bloat', humanSize(report.summary.bloatBytes), `${report.bloat.length} caches, builds & installers`, 'bloat')}
       {card('Verified Duplicates', humanSize(report.summary.duplicateWasteBytes), `${report.summary.duplicateGroups} groups · safe keep-1`, 'duplicates')}
       {card('Disk Available', humanSize(report.volume.availableBytes), `of ${humanSize(report.volume.totalBytes)}`, 'volume')}

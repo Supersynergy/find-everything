@@ -4,7 +4,7 @@ declare global { interface Window { __TAURI__: { core: { invoke: (cmd: string, a
 const invoke = <T>(cmd: string, args?: object): Promise<T> => window.__TAURI__.core.invoke(cmd, args);
 export const listen = (name: string, cb: (payload: any) => void) => window.__TAURI__.event.listen(name, e => cb(e.payload));
 
-export interface Env { home: string; fe: string; feFound: boolean; tools: string[]; dataDir: string; session: string }
+export interface Env { home: string; fe: string; feFound: boolean; tools: string[]; dataDir: string; session: string; launcher?: string }
 export interface Stat { path: string; exists: boolean; dir: boolean; size: number; mtime: number; mode: number; owner: number }
 export interface DesktopApp { id: string; name: string }
 

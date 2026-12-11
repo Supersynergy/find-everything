@@ -30,7 +30,7 @@ function excluded(p:string,root:string,patterns:string[]) {
 }
 declare const Bun: { Glob: new (pattern: string) => { match(path: string): boolean }; gc(force:boolean):number };
 // Linux: inotify helper shipped by the window app package, same protocol as the macOS FSEvents helper.
-const LINUX_HELPER = "/usr/lib/find-everything/fe-events";
+const LINUX_HELPER = path.resolve(path.dirname(process.execPath), "../lib/find-everything/fe-events");
 const helper = () => process.env.FE_EVENTS_HELPER || (process.platform === "linux" ? (fs.existsSync(LINUX_HELPER) ? LINUX_HELPER : "") : path.join(HOME,"Applications/Find Everything.app/Contents/Helpers/fe-events"));
 type Event = { path: string; flags: number; scopes?:string[] };
 

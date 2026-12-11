@@ -7,6 +7,7 @@ import { baseName, dirName, isTextFile, model, scopeLabel, SYSTEM_SCOPES, useMod
 import * as Q from './query';
 import { Settings } from './settings';
 import { Storage } from './storage';
+import { applyTheme } from './theme';
 
 const px = (n: number) => `${n}px`; // Preact 11 no longer appends units to numbers
 const toolbarButton = (label: string, title: string, icon: string, onClick: () => void, active = false, disabled = false) =>
@@ -25,7 +26,7 @@ function ScopePopover({ m }: { m: Model }) {
     return <div class={'scope-row' + (m.scope === s ? ' selected' : '')} key={s}>
       <button class="scope-main" aria-label={scopeLabel(s)} onClick={() => m.selectScope(s)}>
         <span class={'dot' + (indexed ? ' on' : '')} /><Icon name={scopeIcon(s)} size={12} />
-        <span class="scope-name">{scopeLabel(s)}{m.scope === s && <Icon name="check" size={10} />}{removable && path && <small>{path}</small>}</span>
+        <span class="scope-name">{scopeLabel(s)}{m.scope === s && <span class="here"><Icon name="check" size={10} /></span>}{removable && path && <small>{path}</small>}</span>
         <span class="muted">{compactCount(info?.count) || (indexed ? '' : 'empty')}</span><span class="muted mono">{hint}</span>
       </button>
       {indexed && <button class="mini" aria-label={'Refresh ' + scopeLabel(s)} title={`Smart refresh ${scopeLabel(s)} without full rebuild`} disabled={m.indexing} onClick={() => { m.set({ showScopes: false }); m.refreshScope(s); }}><Icon name="sync" size={11} /></button>}
@@ -90,12 +91,11 @@ function Toolbar({ m }: { m: Model }) {
   </div>;
 }
 
-const CHIPS: [string, string, string][] = [['Newest','sort','new'],['Today','dm','today'],['7 Days','dm','7d'],['Apps','type','app'],['Docs','type','doc'],['Images','type','image'],['Audio','type','audio'],['Video','type','video'],['Code','type','code'],['Archives','type','zip'],['Models','type','model'],['>100 MB','size','>100m'],['Largest','sort','big'],['Stale >90d','dm','>90d']];
 function QuickFilters({ m }: { m: Model }) {
   const active = (k: string, v: string) => Q.value(k, m.query)?.toLowerCase() === v;
-  const any = CHIPS.some(([, k, v]) => active(k, v)) || Q.value('in', m.query) !== undefined || Q.value('favorites', m.query) === 'true';
+  const any = Q.CHIPS.some(([, k, v]) => active(k, v)) || Q.value('in', m.query) !== undefined || Q.value('favorites', m.query) === 'true';
   return <div class="chips">
-    <div class="chip-scroll">{CHIPS.map(([label, k, v]) => <button key={label} class={'chip' + (active(k, v) ? ' active' : '')} aria-label={'Filter: ' + label} onClick={() => m.setOption(k, active(k, v) ? undefined : v)}>{label}</button>)}</div>
+    <div class="chip-scroll">{Q.CHIPS.filter(([label]) => !m.display.hiddenFilters.includes(label)).map(([label, k, v]) => <button key={label} class={'chip' + (active(k, v) ? ' active' : '')} aria-label={'Filter: ' + label} onClick={() => m.setOption(k, active(k, v) ? undefined : v)}>{label}</button>)}</div>
     {any && <button class="chip reset" title="Clear active quick filters and keep your search words" onClick={() => m.replaceQuery(['sort','dm','ext','type','size','favorites','in'].reduce((q, k) => Q.setting(k, undefined, q), m.query))}>Reset</button>}
   </div>;
 }
@@ -136,7 +136,8 @@ function FilterPopover({ m, column }: { m: Model; column: Q.Column }) {
 
 function columnsTemplate(m: Model) {
   const d = m.display;
-  const name = d.compact && d.showPath ? `${d.nameColumnWidth}px minmax(120px,1fr)` : 'minmax(96px,1fr)';
+  // The Name column gives way in the narrow popup instead of pushing Size and Modified out of the window.
+  const name = d.compact && d.showPath ? `minmax(110px,${d.nameColumnWidth}px) minmax(120px,1fr)` : 'minmax(96px,1fr)';
   return [d.showIcons ? (d.compact ? '16px' : '24px') : '16px', name, d.showType ? '48px' : '', d.showSize ? '68px' : '', d.showModified ? '72px' : ''].filter(Boolean).join(' ');
 }
 
@@ -165,7 +166,7 @@ function Columns({ m }: { m: Model }) {
   if (folder.startsWith('~')) folder = folder.replace('~', m.env.home);
   const parts = folder.startsWith('/') ? folder.split('/').filter(Boolean) : [];
   const go = (target: string) => m.replaceQuery(Q.restricting(m.query, target));
-  return <div class="columns">
+  return <div class={'columns' + (m.showDetail && m.current && m.total ? ' with-preview' : '')}>
     <div class="grid" style={{ gridTemplateColumns: columnsTemplate(m) }}>
       <div class="anchor"><button class="mini" aria-label={m.columnFilter ? 'Collapse filter bar' : 'Expand filter bar'} title="Filters · Ctrl+Shift+3" onClick={() => m.set({ columnFilter: m.columnFilter ? undefined : 'name' })}><Icon name="filter" /></button>
         {m.columnFilter && <FilterPopover m={m} column={m.columnFilter} />}</div>
@@ -257,6 +258,8 @@ function Preview({ m, path, large = false }: { m: Model; path: string; large?: b
     setState({});
     (async () => {
       const [s] = await backend.stat([path]);
+      // Size and date first; a PDF page or a large image can take a moment.
+      if (live) setState({ size: s.size, mtime: s.mtime, dir: s.dir });
       const url = s.dir ? null : await backend.mediaUrl(path).catch(() => null);
       const text = !url && !s.dir && isTextFile(path) ? await backend.readText(path, 100_000).catch(() => null) : null;
       if (live) setState({ url, text: text?.slice(0, large ? 40000 : 6000), size: s.size, mtime: s.mtime, dir: s.dir });
@@ -517,7 +520,7 @@ function App() {
     addEventListener('contextmenu', noMenu);
     return () => { removeEventListener('keydown', keys, true); removeEventListener('contextmenu', noMenu); };
   }, []);
-  useEffect(() => { document.documentElement.dataset.theme = m.display.appearance; document.documentElement.style.setProperty('--font', m.display.fontSize + 'px'); });
+  useEffect(() => { document.documentElement.dataset.theme = m.display.appearance; document.documentElement.style.setProperty('--font', m.display.fontSize + 'px'); applyTheme(m.display); });
   if (!m.ready) return <div class="empty">Starting…</div>;
   if (m.setupNeeded) return <Setup m={m} />;
   const error = m.actionError ?? m.error;

@@ -244,9 +244,20 @@ struct DisplayPreferences: Codable, Equatable {
   var nameColumnWidth = 240.0
   var showQuickFilters = true
   var autoCatchUpMinutes = 15
+  var themeAccent = AppTheme().accent
+  var themeAccent2 = AppTheme().accent2
+  var themeTint = AppTheme().tint
+  var themeRadius = AppTheme().radius
+  var gradientOutlines = true
+  var hiddenFilters: [String] = []
+  var theme: AppTheme { AppTheme(accent:themeAccent,accent2:themeAccent2,tint:themeTint,radius:themeRadius,gradient:gradientOutlines) }
+  mutating func apply(_ theme: AppTheme) {
+    themeAccent = theme.accent; themeAccent2 = theme.accent2; themeTint = theme.tint; themeRadius = theme.radius; gradientOutlines = theme.gradient
+  }
   init() {}
   enum CodingKeys: String, CodingKey {
     case appearance, compact, showPath, showType, showSize, showModified, showIcons, stripedRows, groupResults, habitRanking, rememberHistory, fontSize, debounceMs, nameColumnWidth, showQuickFilters, autoCatchUpMinutes
+    case themeAccent, themeAccent2, themeTint, themeRadius, gradientOutlines, hiddenFilters
   }
   init(from decoder: Decoder) throws {
     self.init(); let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -266,6 +277,13 @@ struct DisplayPreferences: Codable, Equatable {
     nameColumnWidth = try c.decodeIfPresent(Double.self, forKey: .nameColumnWidth) ?? nameColumnWidth
     showQuickFilters = try c.decodeIfPresent(Bool.self, forKey: .showQuickFilters) ?? showQuickFilters
     autoCatchUpMinutes = try c.decodeIfPresent(Int.self, forKey: .autoCatchUpMinutes) ?? autoCatchUpMinutes
+    // A damaged theme value falls back on its own; it must not reset the other settings.
+    if let v = try c.decodeIfPresent(String.self, forKey: .themeAccent), AppTheme.isHex(v) { themeAccent = v.uppercased() }
+    if let v = try c.decodeIfPresent(String.self, forKey: .themeAccent2), AppTheme.isHex(v) { themeAccent2 = v.uppercased() }
+    if let v = try c.decodeIfPresent(Double.self, forKey: .themeTint), v.isFinite { themeTint = min(16, max(0, v)) }
+    if let v = try c.decodeIfPresent(Double.self, forKey: .themeRadius), v.isFinite { themeRadius = min(14, max(0, v)) }
+    gradientOutlines = try c.decodeIfPresent(Bool.self, forKey: .gradientOutlines) ?? gradientOutlines
+    hiddenFilters = Array((try c.decodeIfPresent([String].self, forKey: .hiddenFilters) ?? []).prefix(32))
   }
   static let key = "displayPreferences.v1"
   static func load(_ defaults: UserDefaults = .standard) -> Self {
@@ -308,7 +326,13 @@ struct SearchPalette {
   let background: String; let panel: String; let ink: String; let secondary: String; let rule: String; let accent: String
   static let light = SearchPalette(background:"FFFFFF",panel:"F1F5F9",ink:"172333",secondary:"475569",rule:"76879C",accent:"1758B8")
   static let dark = SearchPalette(background:"121923",panel:"1C2736",ink:"F2F5FA",secondary:"B8C7DB",rule:"7B8EA7",accent:"3166B7")
-  static func forScheme(_ scheme: ColorScheme) -> Self { scheme == .dark ? .dark : .light }
+  var theme = AppTheme()
+  static func forScheme(_ scheme: ColorScheme) -> Self { (scheme == .dark ? Self.dark : Self.light).themed(AppTheme.current) }
+  func themed(_ theme: AppTheme) -> Self {
+    let t = theme.tint / 100
+    return SearchPalette(background:AppTheme.mix(background,theme.accent,t),panel:AppTheme.mix(panel,theme.accent,t),ink:ink,secondary:secondary,rule:rule,
+      accent:AppTheme.readable(theme.accent,on:"FFFFFF"),theme:theme)
+  }
   static func color(_ hex: String) -> Color {
     let value = UInt32(hex,radix:16) ?? 0
     return Color(.sRGB,red:Double((value >> 16)&255)/255,green:Double((value >> 8)&255)/255,blue:Double(value&255)/255,opacity:1)
@@ -319,4 +343,10 @@ struct SearchPalette {
   var muted: Color { Self.color(secondary) }
   var border: Color { Self.color(rule) }
   var selection: Color { Self.color(accent) }
+  /// Accent used as text or icon color on the panel.
+  var accentText: Color { Self.color(AppTheme.readable(theme.accent,on:panel)) }
+  var glow: Color { Self.color(theme.accent) }
+  /// Fill behind white text: both ends stay dark enough.
+  var fill: LinearGradient { LinearGradient(colors:[selection,Self.color(AppTheme.readable(theme.gradient ? theme.accent2 : theme.accent,on:"FFFFFF"))],startPoint:.leading,endPoint:.trailing) }
+  var edge: LinearGradient { LinearGradient(colors:[glow,Self.color(theme.accent2)],startPoint:.topLeading,endPoint:.bottomTrailing) }
 }

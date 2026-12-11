@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {contrast} from '../ui/theme';
 import {NAME, calls, choose, clearCalls, click, clickAndVanish, launchAgain, launchDetached, clipboard, connect, covered, docker, exists, failures, find, js, keys, mapped, pointer, query, reset, results, screenshot, selectedPaths, setQuery, settled, sh, step, steps, text, trayClick, type, until} from './driver';
 
 const app = path.resolve(import.meta.dir, '..'), root = path.dirname(app);
@@ -221,7 +222,7 @@ try {
   // ---------- action panel ----------
   await step('Search in This Folder', async () => { await onPdf(); await action('Search in This Folder'); await queryHas('Finance/'); });
   await step('Open With…', async () => { await onPdf(); await action('Open With…'); await click('Fake Editor', '.actions'); await called(`gtk-launch`); await called('fake-editor'); });
-  await step('Switch Window / Popup', async () => { await fresh(); await action('Switch Window / Popup'); await until('popup', () => exists('.app[data-mode=popup]')); await screenshot(shots + '/popup.png'); await keys('Control', 'Shift', 'w'); await until('window', () => exists('.app[data-mode=window]')); });
+  await step('Switch Window / Popup', async () => { await fresh(); await action('Switch Window / Popup'); await until('popup', () => exists('.app[data-mode=popup]')); await keys('Control', 'Shift', 'w'); await until('window', () => exists('.app[data-mode=window]')); });
   await step(['Copy Path(s)', 'Copy Name(s)'], async () => { await onPdf(); await action('Copy Path(s)'); await clip(`${D}/Finance/${pdfName}`); await action('Copy Name(s)'); await until('name only', () => clipboard().trim() === pdfName); });
   await step('Copy File(s)', async () => { await onPdf(); await action('Copy File(s)'); await clip(`file://${D}/Finance/${pdfName}`, 'text/uri-list'); });
   await step('Copy Contents', async () => { await fresh('notes', 'notes.md'); await action('Copy Contents'); await clip('hello from the notes file'); });
@@ -393,6 +394,81 @@ try {
     sh(`rm "${D}/Notes/live-created.txt"`); await lacks('live-created.txt');
     sh(`rm -rf ${H}/Extra/alpha`); await settings('Indexes'); await choose('Current index', 'alpha'); await until('problem', () => find('Update details', '.settings', 500), 30000); await click('Update details', '.settings');
     await click('Keep indexes up to date', '.settings'); await stored('live off', s => s.autoUpdate === false); await choose('Current index', 'documents');
+  });
+
+  // ---------- look, theme editor and layout (measured, because a screenshot can lag behind the window) ----------
+  const cssVar = (name: string) => js<string>(`return getComputedStyle(document.documentElement).getPropertyValue(arguments[0]).trim()`, name);
+  const box = (selector: string) => js<number[]>(`const r = document.querySelector(arguments[0]).getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round)`, selector);
+  /** Header cells that do not sit above their row cells. */
+  const misaligned = () => js<string[]>(`const row = document.querySelector('.result[data-path]'); if (!row) return ['no rows'];
+    return ['path','type','size','modified'].flatMap(c => { const h = document.querySelector('.columns .heading.' + c).getBoundingClientRect(), r = row.querySelector('.' + c).getBoundingClientRect();
+      const edge = c === 'size' || c === 'modified' ? 'right' : 'left'; return Math.abs(h[edge] - r[edge]) > 2 ? [c + ' header ' + Math.round(h[edge]) + ' row ' + Math.round(r[edge])] : []; })`);
+  const aligned = async (when: string) => { await Bun.sleep(200); const off = await misaligned(); if (off.length) throw new Error(`${when}: ${off.join(', ')}`); };
+  await step('Column headers stay aligned', async () => {
+    await fresh(); await aligned('long list');
+    await fresh('invoice'); await aligned('short list');
+    await fresh('invoice', pdfName); await keys('Control', 'd'); await until('pane', () => exists('main .preview'));
+    await aligned('with preview pane');
+    await until('size shown', () => js(`const d = document.querySelectorAll('main .preview dd'); return /\\d/.test(d[1].textContent) && /\\d/.test(d[2].textContent)`));
+    await until('page rendered', () => js(`const i = document.querySelector('main .preview img'); return !!i && i.complete && i.naturalWidth > 0`));
+    await Bun.sleep(600); await screenshot(shots + '/preview.png');
+    await keys('Control', 'd'); await until('pane gone', async () => !(await exists('main .preview')));
+  });
+  await step('Settings content is not cut off', async () => {
+    await fresh(); await settings('Appearance');
+    for (const page of ['Appearance', 'Search', 'Opening', 'Indexes', 'Audio', 'Help']) {
+      await click(page, '.settings'); await Bun.sleep(250);
+      const cut = await js<string[]>(`const s = document.querySelector('.settings .scroll'), edge = s.getBoundingClientRect().left + s.clientWidth + 1;
+        return [...s.querySelectorAll('button,input,select,.mono,p,code')].filter(e => e.getClientRects().length && e.getBoundingClientRect().right > edge).map(e => (e.getAttribute('aria-label') || e.textContent).slice(0, 30))`);
+      const spills = await js<string[]>(`return [...document.querySelectorAll('.settings button')].filter(e => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map(e => e.textContent.slice(0, 20))`);
+      if (cut.length || spills.length) throw new Error(`${page} cut off: ${[...cut, ...spills].join(' | ')}`);
+    }
+  });
+  await step('Popup keeps every control visible', async () => {
+    await fresh(); await keys('Control', 'Shift', 'w'); await until('popup', () => exists('.app[data-mode=popup]'));
+    await until('window resized', () => js(`return innerWidth < 760`)); await Bun.sleep(700);
+    const outside = await js<string[]>(`return [...document.querySelectorAll('.toolbar button, .searchbox, .columns .heading, .footer button, .result[data-path]:first-child > *')]
+      .filter(e => e.getClientRects().length && e.getBoundingClientRect().right > innerWidth + 1).map(e => e.getAttribute('aria-label') || e.className || e.textContent.slice(0, 20))`);
+    await screenshot(shots + '/popup.png');
+    await keys('Control', 'Shift', 'w'); await until('window', () => exists('.app[data-mode=window]'));
+    if (outside.length) throw new Error('outside the popup: ' + outside.join(' | '));
+  });
+  await step(['Color theme', 'Accent color', 'Gradient color', 'Background tint', 'Corner radius'], async () => {
+    await fresh('invoice', pdfName); await settings('Appearance');
+    await click('Sunset', '.settings'); await stored('preset', s => s.display.themeAccent === '#c2410c' && s.display.themeAccent2 === '#db2777');
+    await until('preset applied', async () => (await cssVar('--glow')) === '#c2410c' && (await cssVar('--accent2')) === '#db2777');
+    await until('preset marked', () => js(`return document.querySelector('.swatch.chosen')?.textContent.trim() === 'Sunset'`));
+    // A very light accent must still give readable white text on the selected row.
+    await type('Accent color', '#ffe600', '.settings'); await type('Gradient color', '#a7f3d0', '.settings');
+    await stored('custom colors', s => s.display.themeAccent === '#ffe600' && s.display.themeAccent2 === '#a7f3d0');
+    for (const name of ['--accent', '--accent-end']) { const c = await cssVar(name); if (contrast(c, '#ffffff') < 4.5) throw new Error(`${name} ${c} is unreadable behind white text`); }
+    if (await js(`return !!document.querySelector('.swatch.chosen')`)) throw new Error('custom colors still show a preset as chosen');
+    await type('Background tint', '12', '.settings'); await stored('tint', s => s.display.themeTint === 12);
+    await type('Corner radius', '14', '.settings'); await stored('radius', s => s.display.themeRadius === 14);
+    await until('radius applied', () => js(`return getComputedStyle(document.querySelector('.searchbox')).borderTopLeftRadius === '14px'`));
+    await click('Ocean', '.settings'); await stored('ocean', s => s.display.themeAccent === '#1668c7');
+    await reset(); await until('theme survives a restart of the window', async () => (await cssVar('--glow')) === '#1668c7' && (await cssVar('--tint')) === '12%');
+  });
+  await step(['Gradient outlines', 'Reset theme'], async () => {
+    await fresh(); await settings('Appearance');
+    const edge = () => js<string>(`return getComputedStyle(document.querySelector('.searchbox')).backgroundImage`);
+    if (!(await edge()).includes('gradient')) throw new Error('no gradient outline by default');
+    const before = await box('.searchbox');
+    await click('Gradient outlines', '.settings'); await until('solid', async () => !(await edge()).includes('gradient'));
+    if (String(await box('.searchbox')) !== String(before)) throw new Error(`outline toggle moved the layout: ${before} -> ${await box('.searchbox')}`);
+    await click('Gradient outlines', '.settings'); await until('gradient again', async () => (await edge()).includes('gradient'));
+    await click('Reset theme', '.settings'); await stored('defaults', s => s.display.themeAccent === '#5b57d9' && s.display.themeTint === 4 && s.display.themeRadius === 8 && s.display.gradientOutlines === true);
+    await click('Close settings', '.settings'); await until('closed', async () => !(await exists('.settings')));
+    await fresh('invoice', pdfName); await Bun.sleep(600); await screenshot(shots + '/theme-light.png');
+    await settings('Appearance'); await click('Dark', '.settings'); await until('dark', () => js(`return document.documentElement.dataset.theme === 'dark'`));
+    await Bun.sleep(600); await screenshot(shots + '/theme-dark.png'); await click('System', '.settings');
+  });
+  await step('Quick filters', async () => {
+    await fresh(); await settings('Appearance');
+    await click('Quick filters', '.settings'); await click('Apps', '.settings details');
+    await stored('hidden chip', s => s.display.hiddenFilters.includes('Apps'));
+    await until('chip gone', async () => !(await exists('.chips [aria-label="Filter: Apps"]')));
+    await click('Apps', '.settings details'); await until('chip back', () => exists('.chips [aria-label="Filter: Apps"]'));
   });
 
   // ---------- tray menu ----------

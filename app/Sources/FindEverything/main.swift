@@ -76,7 +76,7 @@ struct FEItem: Identifiable, Hashable {
 
 @MainActor
 final class Model: ObservableObject {
-  @Published var display = DisplayPreferences.load() { didSet { if display != oldValue { display.persist(); if display.autoCatchUpMinutes != oldValue.autoCatchUpMinutes { schedulePeriodicCatchUp() } } } }
+  @Published var display = DisplayPreferences.load() { didSet { AppTheme.current = display.theme; if display != oldValue { display.persist(); if display.autoCatchUpMinutes != oldValue.autoCatchUpMinutes { schedulePeriodicCatchUp() } } } }
   @Published var viewOptions=SearchViewOptions.load() {didSet {
     guard viewOptions != oldValue else {return};viewOptions.persist()
     resultCache.budget=resultBudget
@@ -2140,7 +2140,7 @@ struct RowView: View {
     .font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary)
     .padding(.horizontal,14).padding(.vertical,m.display.compact ? 5 : 8)
     .frame(minHeight:m.display.compact ? 28 : 44)
-    .background(selected ? palette.selection : stripe && m.display.stripedRows ? palette.surface : palette.paper)
+    .background(selected ? AnyShapeStyle(palette.fill) : AnyShapeStyle(stripe && m.display.stripedRows ? palette.surface : palette.paper))
     .accessibilityAddTraits(selected ? .isSelected : [])
     .contentShape(Rectangle())
   }
@@ -2195,7 +2195,7 @@ struct ResultColumnsView: View {
         let normalized=(activeFolder as NSString).expandingTildeInPath.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
         let parts=normalized.isEmpty ? [] : normalized.split(separator:"/").map(String.init)
         HStack(spacing:6) {
-          Image(systemName:"folder.fill").font(.system(size:11)).foregroundStyle(palette.selection)
+          Image(systemName:"folder.fill").font(.system(size:11)).foregroundStyle(palette.accentText)
           ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:4) {
               Button("/") {m.query=SearchQueryOptions.restricting(m.query,to:"/");m.onQueryChange(m.query)}
@@ -2412,10 +2412,10 @@ struct SearchView: View {
               }
             }
         }
-          .padding(.horizontal,9).padding(.vertical,7).background(palette.paper).cornerRadius(5)
+          .padding(.horizontal,9).padding(.vertical,7).background(palette.paper)
           .contentShape(Rectangle())
           .onTapGesture { m.focusSearch() }
-          .overlay(RoundedRectangle(cornerRadius:5).stroke(m.inputFocus == .search ? palette.selection : palette.border,lineWidth:1))
+          .themedOutline(palette,focused:m.inputFocus == .search)
           .onChange(of: m.query) { m.onQueryChange($0) }
           .onAppear { m.focusSearch() }
           .onReceive(
@@ -2453,7 +2453,7 @@ struct SearchView: View {
           .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Saved searches").help("Saved searches & bookmarks")
         Button {m.showSortBar.toggle()} label:{
           Image(systemName:"arrow.up.arrow.down")
-            .foregroundStyle(m.showSortBar || SearchQueryOptions.value("sort", in: m.query) != nil ? palette.selection : palette.text)
+            .foregroundStyle(m.showSortBar || SearchQueryOptions.value("sort", in: m.query) != nil ? palette.accentText : palette.text)
         }.buttonStyle(.borderless)
           .accessibilityLabel(m.showSortBar ? "Collapse sort bar" : "Expand sort bar").help("Sort options · ⌘⇧S")
         Button {m.setQueryOption("favorites",SearchQueryOptions.value("favorites",in:m.query)=="true" ? nil : "true")} label:{
@@ -2479,7 +2479,7 @@ struct SearchView: View {
           .disabled(m.indexing)
         Button { m.showDetail.toggle() } label: {
           Image(systemName: "sidebar.right")
-            .foregroundStyle(m.showDetail ? palette.selection : palette.text)
+            .foregroundStyle(m.showDetail ? palette.accentText : palette.text)
         }
           .buttonStyle(.borderless)
           .accessibilityLabel(m.showDetail ? "Hide preview pane" : "Show preview pane")
@@ -2502,12 +2502,14 @@ struct SearchView: View {
           .popover(isPresented: $m.showOptions, arrowEdge: .bottom) { SearchOptionsView().environmentObject(m) }
       }
       .foregroundStyle(palette.text).padding(.horizontal,14).padding(.vertical,9).background(palette.surface)
+      .overlay(alignment:.top) { if palette.theme.gradient { LinearGradient(colors:[palette.glow,SearchPalette.color(palette.theme.accent2),palette.glow],startPoint:.leading,endPoint:.trailing).frame(height:2).allowsHitTesting(false) } }
       if m.display.showQuickFilters {
         Divider()
         QuickFilterBar()
       }
       Divider()
-      ResultColumnsView()
+      // The header keeps the same width as the rows when the preview pane is open.
+      ResultColumnsView().padding(.trailing, m.showDetail && m.currentItem != nil && !m.items.isEmpty ? 281 : 0).background(palette.surface)
       ResultSortBar()
       if let error = m.actionError ?? m.errorMessage ?? m.shortcutWarning {
         HStack {
@@ -2577,7 +2579,7 @@ struct SearchView: View {
         }
         else if m.selectedRows.count > 1 {
           HStack(spacing: 6) {
-            Text(m.selectedSummaryText).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(palette.selection)
+            Text(m.selectedSummaryText).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(palette.accentText)
             Button("Copy Paths") { m.copySelectionPaths() }.buttonStyle(.plain).font(.system(size: 10)).padding(.horizontal, 5).padding(.vertical, 1).background(palette.paper).cornerRadius(4)
             Button("Copy Details") { m.copySelectionDetails() }.buttonStyle(.plain).font(.system(size: 10)).padding(.horizontal, 5).padding(.vertical, 1).background(palette.paper).cornerRadius(4)
             Button("Copy Files") { m.copySelectionFiles() }.buttonStyle(.plain).font(.system(size: 10)).padding(.horizontal, 5).padding(.vertical, 1).background(palette.paper).cornerRadius(4)
@@ -2647,6 +2649,7 @@ struct SearchView: View {
 }
 
 struct ActionPanelView: View {
+  @Environment(\.colorScheme) var scheme
   @EnvironmentObject var m: Model
   var menuTitle: String {
     switch m.actMenu {
@@ -2674,7 +2677,7 @@ struct ActionPanelView: View {
               }
               .padding(.horizontal, 12).padding(.vertical, 6)
               .background(
-                i == m.actSel ? Color.accentColor.opacity(0.25) : .clear)
+                i == m.actSel ? SearchPalette.forScheme(scheme).glow.opacity(0.25) : .clear)
               .id(i)
               .contentShape(Rectangle())
               .onTapGesture { m.actSel = i; m.runAction(i) }
@@ -3532,6 +3535,7 @@ struct RootView: View {
     }
     .frame(minWidth: 640, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
     .background(SearchPalette.forScheme(scheme).paper)
+    .tint(SearchPalette.forScheme(scheme).selection)
     .preferredColorScheme(m.display.colorScheme)
     .onChange(of:m.display.habitRanking) { _ in m.onQueryChange(m.query,force:true) }
     .cornerRadius(12)
