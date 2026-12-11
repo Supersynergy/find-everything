@@ -403,7 +403,7 @@ try {
   const misaligned = () => js<string[]>(`const row = document.querySelector('.result[data-path]'); if (!row) return ['no rows'];
     return ['path','type','size','modified'].flatMap(c => { const h = document.querySelector('.columns .heading.' + c).getBoundingClientRect(), r = row.querySelector('.' + c).getBoundingClientRect();
       const edge = c === 'size' || c === 'modified' ? 'right' : 'left'; return Math.abs(h[edge] - r[edge]) > 2 ? [c + ' header ' + Math.round(h[edge]) + ' row ' + Math.round(r[edge])] : []; })`);
-  const aligned = async (when: string) => { await Bun.sleep(200); const off = await misaligned(); if (off.length) throw new Error(`${when}: ${off.join(', ')}`); };
+  const aligned = async (when: string) => { await until('rows', () => exists('.result[data-path]')); await Bun.sleep(200); const off = await misaligned(); if (off.length) throw new Error(`${when}: ${off.join(', ')}`); };
   await step('Column headers stay aligned', async () => {
     await fresh(); await aligned('long list');
     await fresh('invoice'); await aligned('short list');
