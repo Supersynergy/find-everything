@@ -1,24 +1,41 @@
-# Find Everything 0.3.58 · Apple Silicon Release
+# Find Everything 0.3.61 · macOS and Linux
 
 Made by **SuperSynergy** · [github.com/Supersynergy/find-everything](https://github.com/Supersynergy/find-everything)
 
-## Highlights in 0.3.58
+## New
 
-- **Index-Backed Storage Inspector v2 (`⌥⌘S`):** Instant SQLite-powered disk analysis across 18M+ indexed files in ~1–2 seconds with zero full-disk traversal or SSD wear.
-  - **KPI Dashboard:** At-a-glance cards for Analyzed Size, Reclaimable Bloat, Verified Duplicates, and APFS Volume Capacity.
-  - **TreeSize Pro-Style Folders & Interactive Treemap:** Proportional color bars, `%` share, stale indicators, and instant click-to-drill-down + breadcrumb navigation.
-  - **Safe Cleanup & Bloat Radar:** Detects Homebrew, Bun, npm, pnpm, uv, pip, Cargo caches, Xcode `DerivedData`, Playwright browsers, `node_modules`, Rust `target/`, `.venv`, `.dmg`/`.pkg` installers, and large logs — with safety badges (`Safe Cache`, `Rebuildable`, `Review`), official safe clean commands, and reversible macOS **Move to Trash** (never `rm -rf`).
-  - **Fast 2-Stage Verified Duplicates (Large & Small):** Finds duplicate files down to `10 KiB` via instant SQLite size grouping + 8 KB head/tail pre-hash + SHA-256 / 3-point sampling, with `KEEP` badges and one-click **Trash Extra Copies (Keep 1)**.
-  - **Stale Files (`>30d` / `>90d` / `>180d` / `>365d`) & Categories:** Visual breakdown by category (`AI Models`, `Video`, `Audio`, `Archives`, `Images`, `Docs`, `Code`, `Apps`) with one-click jump into the main search window, plus optional read-only **PUM Package Health** check.
-- **Wildcards & Smart Filters:**
-  - Full `*` and `?` wildcard support (e.g. `README*.md`, `report*2026*.pdf`, `img_???.png`, `name:test*`) accelerated via SQLite FTS5 + `GLOB`.
-  - New `type:model` (GGUF, SafeTensors, ONNX, MLX, CoreML, PyTorch) and `dm:>90d` (older-than-N-days stale filter).
-  - Cleaner Quick-Filter Bar: `PDF` consolidated into `Docs` to make room for `Models`, `>100 MB`, `Largest`, and `Stale >90d`, plus **Smart Filter Presets** in the macOS `View` menu.
-- **Instant Multi-Select & Refresh Stability:**
-  - Direct `< 2 ms` `⇧`-click range selection and `⌘`-click toggle (bypassing `NSTableView` drag delay) with diff-only row reloads and synchronous right-click context menu updates.
-  - Fixed false `"Results changed; select a file again"` banner when scrolled past page 0 on `dm:today` minute rollovers.
+- **Color themes** on macOS and Linux (Settings → Appearance): six presets (Aurora, Ocean, Sunset, Forest, Graphite, Classic), your own accent and gradient color, background tint, corner radius and gradient outlines. Picked colors are darkened or lightened where needed so text stays readable. *Classic* brings back the previous look.
+- **Hide quick filters** you do not use (Settings → Appearance → Quick filters).
+- **One Linux file for the common desktop distributions:** `FindEverything-0.3.61-<arch>.AppImage` brings `fe`, `fd`, `ripgrep` and `fzf` along. Download, make executable, start. Nothing is installed.
 
-## Compatibility & Signing Note
+## Fixed
 
-- Built for **macOS 15+ on Apple Silicon (`arm64`)**.
-- Locally code-signed (`FindEverything.app.zip`) and **not notarized** by Apple. Verify integrity with `shasum -a 256 -c SHA256SUMS.txt`.
+- Column titles stay above their columns when the preview pane is open (macOS and Linux).
+- macOS: the settings tab *Appearance* is no longer cut off.
+- Linux: settings are no longer cut off on the right, the narrow popup keeps every column and button, column titles no longer shift beside the scrollbar, and the preview shows size and date without waiting for the thumbnail.
+
+## Download
+
+| System | File |
+|---|---|
+| macOS 15+, Apple Silicon | `FindEverything.app.zip` |
+| Linux, any common desktop distribution | `FindEverything-0.3.61-x86_64.AppImage` (Intel/AMD) or `-aarch64.AppImage` (ARM) |
+| Debian 12+, Ubuntu 22.04+ | `find-everything_*.deb` and `find-everything-app_*.deb` |
+| Fedora | `find-everything-*.rpm` and `find-everything-app-*.rpm` |
+| Command line only | `.deb`, `.rpm`, `.apk`, Arch package or `.tar.gz` |
+
+Linux AppImage:
+
+```sh
+chmod +x FindEverything-0.3.61-x86_64.AppImage
+./FindEverything-0.3.61-x86_64.AppImage
+```
+
+If it reports that FUSE is missing, start it with `--appimage-extract-and-run`. Details: [docs/LINUX.md](https://github.com/Supersynergy/find-everything/blob/v0.3.61/docs/LINUX.md).
+
+## Limits
+
+- The AppImage needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or newer) and the graphics and base libraries a desktop installation already has (libGL, libEGL, libGLESv2, fontconfig, HarfBuzz, FriBidi, libgpg-error, libcom_err). It does not run on musl systems such as Alpine; use the command line package there.
+- Linux was tested in containers on an Apple Silicon Mac (ARM64 native, x86_64 emulated) under a virtual X server, not on physical hardware or a real desktop session, and not on Wayland.
+- macOS: built for macOS 15+ on Apple Silicon, locally code-signed and **not notarized** by Apple. Verify the download with `shasum -a 256 -c SHA256SUMS.txt`.
+- Linux packages are not signed with a repository key. Verify with the `SHA256SUMS-*.txt` files.

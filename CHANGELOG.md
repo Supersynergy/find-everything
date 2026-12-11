@@ -1,3 +1,9 @@
+## 0.3.61
+
+- Color themes on macOS and Linux: presets, accent and gradient color, background tint, corner radius, gradient outlines; picked colors stay readable. Quick filters can be hidden.
+- Linux: universal AppImage (x86_64, ARM64) with `fe`, `fd`, `ripgrep` and `fzf` inside. Programs opened from it start with the user's own environment and folder.
+- Fixed: column titles stay above their columns beside the preview pane (macOS, Linux) and beside the scrollbar (Linux); settings tabs and Linux settings, popup and preview details are no longer cut off or delayed.
+
 ## 0.3.60
 
 - Linux window app (`find-everything-app`, `.deb` and `.rpm`) with the layout, menus, actions, settings and Storage Inspector of the macOS app.

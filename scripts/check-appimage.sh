@@ -12,9 +12,12 @@ out="$PWD/release-artifacts/appimage-test"; mkdir -p "$out"
 distros=(debian:trixie-slim ubuntu:22.04 ubuntu:24.04 fedora:latest opensuse/tumbleweed)
 [ "$arch" = amd64 ] && distros+=(archlinux:latest)
 failed=0
+# FE_FUSE=1 mounts the image through FUSE (needs the host's /dev/fuse inside the container).
+fuse=()
+[ "${FE_FUSE:-}" = 1 ] && fuse=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined -e FE_FUSE=1)
 for distro in ${FE_DISTROS:-${distros[@]}}; do
-  echo "== $distro $arch"
-  docker --context "$FE_DOCKER_CONTEXT" run --rm --init --platform "linux/$arch" \
+  echo "== $distro $arch${FE_FUSE:+ (fuse)}"
+  docker --context "$FE_DOCKER_CONTEXT" run --rm --init --platform "linux/$arch" ${fuse[@]+"${fuse[@]}"} \
     --mount "type=bind,source=$PWD/release-artifacts/appimage,target=/pkg,readonly" \
     --mount "type=bind,source=$PWD/linux-app/test/appimage-smoke.sh,target=/smoke.sh,readonly" \
     --mount "type=bind,source=$out,target=/out" "$distro" sh /smoke.sh "$image" || failed=$((failed+1))

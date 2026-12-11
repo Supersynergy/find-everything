@@ -1,5 +1,22 @@
 # Find Everything on Linux
 
+## AppImage: one file, nothing to install
+
+`FindEverything-<version>-x86_64.AppImage` (Intel/AMD) or `-aarch64.AppImage` (ARM) is the window app with `fe`, `fd`, `ripgrep` and `fzf` inside. Your own installed tools are used first.
+
+```sh
+chmod +x FindEverything-*.AppImage
+./FindEverything-*.AppImage
+```
+
+- Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or newer) and the graphics and base libraries of a normal desktop installation: libGL, libEGL, libGLESv2, fontconfig, HarfBuzz, FriBidi, libgpg-error, libcom_err.
+- Mounting uses FUSE (`fusermount3`). Without it, start with `--appimage-extract-and-run`.
+- Alpine and other musl systems: use the command line package below.
+- To update, replace the file. Indexes and settings stay where they are.
+- On Wayland, bind your desktop shortcut to the AppImage path followed by `--toggle`.
+
+## Packages
+
 Two packages:
 
 - **`find-everything`** — the `fe` command line tool, local HTTP API and MCP server.
@@ -31,6 +48,10 @@ Start **Find Everything** from your application menu or run `find-everything`.
 - **Alt+Space** shows and hides the window on X11. Wayland does not let apps grab keys: add a desktop shortcut that runs `find-everything --toggle`.
 - Closing the window keeps the app running; `Ctrl+Q` quits.
 - The tray icon needs a desktop with tray support (GNOME needs the AppIndicator extension).
+
+## Colors
+
+**Settings → Appearance** has six color themes, your own accent and gradient color, background tint, corner radius, gradient outlines and the choice of quick filters.
 
 ## Live updates
 
@@ -75,4 +96,5 @@ bun install --frozen-lockfile
 bun run package-linux              # CLI packages
 bun linux-app/scripts/build.ts     # window app
 bash scripts/check-linux-app.sh    # install it in a container and drive the window
+bash scripts/check-appimage.sh     # build the AppImage and start it on several distributions
 ```

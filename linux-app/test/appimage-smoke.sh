@@ -13,6 +13,15 @@ case "$ID" in
     pacman -Syu --noconfirm --noprogressbar xorg-server-xvfb xorg-xauth xorg-xwininfo openbox dbus xdotool xdg-utils file mesa fontconfig ttf-dejavu harfbuzz fribidi procps-ng imagemagick >/tmp/pkg.log 2>&1 || { tail -20 /tmp/pkg.log; exit 1; } ;;
   *) echo "unknown distribution $ID"; exit 1 ;;
 esac
+if [ "${FE_FUSE:-}" = 1 ]; then
+  case "$ID" in
+    debian|ubuntu) apt-get install -y -qq --no-install-recommends fuse3 >>/tmp/pkg.log 2>&1 ;;
+    fedora) dnf -q install -y fuse3 >>/tmp/pkg.log 2>&1 ;;
+    opensuse*) zypper -q -n install --no-recommends fuse3 >>/tmp/pkg.log 2>&1 ;;
+    arch) pacman -S --noconfirm --noprogressbar fuse3 >>/tmp/pkg.log 2>&1 ;;
+  esac
+  chmod 666 /dev/fuse
+fi
 for tool in fe fd fdfind rg fzf; do ! command -v "$tool" >/dev/null || { echo "FAIL: host already has $tool, nothing proven"; exit 1; }; done
 useradd -m t
 cp "/pkg/$img" /home/t/FindEverything.AppImage; chown t /home/t/FindEverything.AppImage; chmod 755 /home/t/FindEverything.AppImage
@@ -36,13 +45,16 @@ sleep 2
 cat > /tmp/session.sh <<'S'
 set -u
 openbox >/tmp/wm.log 2>&1 &
-APPIMAGE_EXTRACT_AND_RUN=1 "$HOME/FindEverything.AppImage" >/tmp/app.log 2>&1 &
+if [ "${FE_FUSE:-}" = 1 ]; then "$HOME/FindEverything.AppImage" >/tmp/app.log 2>&1 &
+else APPIMAGE_EXTRACT_AND_RUN=1 "$HOME/FindEverything.AppImage" >/tmp/app.log 2>&1 &
+fi
 app=$!
 window=
 for i in $(seq 1 90); do window=$(xdotool search --name '^Find Everything$' 2>/dev/null | tail -1); [ -n "$window" ] && break; sleep 1; done
 [ -n "$window" ] || { echo "FAIL: no window"; exit 1; }
 sleep 6
 kill -0 $app 2>/dev/null || { echo "FAIL: app exited"; exit 1; }
+if [ "${FE_FUSE:-}" = 1 ]; then grep -q 'FindEverything.*fuse' /proc/mounts || { echo "FAIL: not running from a FUSE mount"; exit 1; }; fi
 xdotool windowactivate --sync "$window" 2>/dev/null || true
 xdotool type --delay 150 needle; sleep 5
 xdotool key Down; sleep 1; xdotool key ctrl+c; sleep 2
@@ -60,6 +72,6 @@ dbus-run-session -- sh /tmp/session.sh 2>/tmp/session.err | grep -E '^(FAIL|UI-O
 grep -qx UI-OK /tmp/result || fail "$(cat /tmp/result)"
 echo "APPIMAGE-PASS"
 U
-su t -c 'sh /tmp/user.sh' && ok=1 || ok=0
+su t -c "FE_FUSE=${FE_FUSE:-0} sh /tmp/user.sh" && ok=1 || ok=0
 if [ -d /out ] && [ -f /tmp/shot.png ]; then cp /tmp/shot.png "/out/shot-$ID-$(uname -m).png"; fi
 [ "$ok" = 1 ] || exit 1
