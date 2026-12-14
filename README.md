@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/release/images/hero.png" alt="Find Everything native macOS UI showing instant PDF search across 18.1M indexed files, quick-filter chips, and the structured Scope Popover with one-click refresh and folder removal." width="960">
+  <img src="./docs/release/images/hero.png" alt="Find Everything native macOS search window: name:invoice ext:pdf !draft finds six invoice PDFs across unrelated folders. Production native view with synthetic demo paths, not a benchmark."960">
 </p>
 
 <h1 align="center">Find Everything</h1>

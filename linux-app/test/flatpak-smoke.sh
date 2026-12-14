@@ -32,7 +32,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 fp() {
   local c=$1; shift
   if [ "${FE_NO_BWRAP:-}" = 1 ]; then
-    chroot --userspec="$(id -u t):$(id -g t)" /sbx env HOME=$H PATH=/app/bin:/usr/bin LD_LIBRARY_PATH=/app/lib FLATPAK_ID=$app XDG_DATA_HOME=$H/.var/app/$app/data XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR \
+    chroot --userspec="$(id -u t):$(id -g t)" /sbx env HOME=$H PATH=/app/bin:/usr/bin LD_LIBRARY_PATH=/app/lib XDG_DATA_DIRS=/app/share:/usr/share FLATPAK_ID=$app XDG_DATA_HOME=$H/.var/app/$app/data XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR \
       DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS DISPLAY=${DISPLAY:-} FE_EVENTS_HELPER=/app/lib/find-everything/fe-events XDG_SESSION_TYPE=x11 "$c" "$@"
   else flatpak run --command="$c" $app "$@"; fi
 }
@@ -42,7 +42,7 @@ fp zip -v >/dev/null || fail "zip does not run"; fp xclip -version >/dev/null 2>
 missing=$(fp sh -c 'ldd /app/bin/* /app/lib/find-everything/fe-events 2>/dev/null | grep "not found" || true')
 [ -z "$missing" ] || fail "missing libraries: $missing"
 fp sh -c 'ls /app/lib/libayatana-appindicator3.so.1 /app/share/find-everything/runtime/worker.mjs' >/dev/null || fail "tray library or runtime files missing"
-mkdir -p $H/Documents; echo needle > $H/Documents/needle-report.txt; chown -R t $H 2>/dev/null || true
+mkdir -p $H/Documents; echo needle > $H/Documents/needle-report.txt; echo other > $H/Documents/aaa-other.txt; chown -R t $H 2>/dev/null || true
 fp fe index --index documents >/dev/null 2>&1 || fail "fe cannot index inside the sandbox"
 fp fe search needle --index documents 2>/dev/null | grep -qx "$H/Documents/needle-report.txt" || fail "fe cannot search inside the sandbox"
 mkdir -p $H/.var/app/$app/data/find-everything
@@ -53,15 +53,20 @@ sleep 2
 openbox >/tmp/wm.log 2>&1 &
 if [ "${FE_NO_BWRAP:-}" = 1 ]; then fp find-everything >/tmp/app.log 2>&1 & else flatpak run $app >/tmp/app.log 2>&1 & fi
 window=
-for i in $(seq 1 120); do window=$(xdotool search --name '^Find Everything$' 2>/dev/null | tail -1 || true); [ -n "$window" ] && break; sleep 1; done
+# --onlyvisible: the window is mapped only once the UI can take keys. Typing starts right away, like a
+# person pressing the shortcut and typing at once; on a slow machine no letter may get lost.
+for i in $(seq 1 240); do window=$(xdotool search --onlyvisible --name '^Find Everything$' 2>/dev/null | tail -1 || true); [ -n "$window" ] && break; sleep 0.5; done
 [ -n "$window" ] || fail "no window"
-sleep 8
-xdotool windowactivate --sync "$window" 2>/dev/null || true
-xdotool type --delay 150 needle; sleep 6
-xdotool key Down; sleep 1; xdotool key ctrl+c; sleep 2
-copied=$(fp xclip -o -selection clipboard 2>/dev/null || true)
+xdotool type --delay 80 needle
+clip() { fp xclip -o -selection clipboard 2>/dev/null || true; }
+# Results arrive at the machine's speed, so copy until the hit is there; the query is typed once.
+copied=
+for i in $(seq 1 40); do xdotool key Down ctrl+c; sleep 1; copied=$(clip); [ "$copied" = "$H/Documents/needle-report.txt" ] && break; done
 import -window root /out/flatpak-$(uname -m).png 2>/dev/null || true
 [ "$copied" = "$H/Documents/needle-report.txt" ] || fail "search in the window did not find the file (clipboard: $copied)"
+xdotool key ctrl+l ctrl+c; sleep 1
+typed=$(clip)
+[ "$typed" = needle ] || fail "letters typed right after the window appeared were lost (search field: $typed)"
 # The sandbox has its own process list, so look for the service socket in the shared home.
 [ -S $H/.cache/findeverything/run/search.sock ] || fail "the app did not start its bundled search service"
 echo "FLATPAK-SMOKE-OK $(uname -m) $version${FE_NO_BWRAP:+ (chroot, no sandbox)}"

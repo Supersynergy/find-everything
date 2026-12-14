@@ -814,7 +814,12 @@ final class Model: ObservableObject {
       } catch {
         guard !Task.isCancelled, generation == searchGeneration else { return }
         pendingEnd=false;pendingEndAction=nil
-        if publishedPreview {searchNote += " Exact count unavailable: \(error.localizedDescription)"}
+        if !preserveSelection, !indexing, SearchRecovery.needsPreparation(error.localizedDescription) {
+          // Finish the interrupted preparation instead of telling the user to run a command; it resumes where it
+          // stopped, shows its progress, and searches again when done.
+          prepareLookup()
+        }
+        else if publishedPreview {searchNote += " Exact count unavailable: \(error.localizedDescription)"}
         else if preserveSelection {liveNote="Background refresh failed: \(error.localizedDescription)"}
         else {errorMessage=error.localizedDescription}
       }

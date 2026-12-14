@@ -38,7 +38,8 @@ describe("release contract", () => {
     }
     const app = text("app/Sources/FindEverything/main.swift");
     assert.ok(app.includes('object(forKey: "autoUpdate") as? Bool ?? false'));
-    assert.ok(app.includes('["--idle-seconds", "60"]'));
+    // Without live updates the search service stays warm for 30 minutes, then exits (README: warm 30-minute service).
+    assert.ok(app.includes('["--idle-seconds", "1800"]'));
   });
 
   test("installers do not opt users into background indexing or maintenance", () => {

@@ -11,6 +11,8 @@ Made by **SuperSynergy** · [github.com/Supersynergy/find-everything](https://gi
 
 - Column headings account for the scrollbar (macOS and Linux).
 - Hiding every quick filter also hides the empty bar.
+- A search scope whose fast lookup was missing or interrupted (for example by quitting during a rebuild) no longer fails with "Complete search exceeded 10 seconds; run fe prepare". The app finishes preparing it, shows the progress and searches again.
+- Linux: the window appears only once it can take keys, so letters typed right after it opens are no longer lost on slow or busy machines.
 
 ## Download
 

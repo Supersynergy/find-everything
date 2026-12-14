@@ -43,6 +43,8 @@ export function replacingText(text: string, query: string): string {
   return [...filters, text].join(' ');
 }
 export const quoted = (v: string) => JSON.stringify(v);
+/** The scope has a saved path list but its fast lookup is missing or unfinished (e.g. preparation was interrupted). */
+export const needsPreparation = (error: string) => /fe prepare --index|^Search exceeded \d+ seconds/.test(error);
 export function unquoted(v: string | undefined): string {
   if (!v) return '';
   if (!v.startsWith('"')) return v;

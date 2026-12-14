@@ -1,5 +1,9 @@
 import Foundation
 let name="fe-design-test-\(UUID().uuidString)"
+precondition(SearchRecovery.needsPreparation("Complete search exceeded 10 seconds; run fe prepare --index home"))
+precondition(SearchRecovery.needsPreparation("Search exceeded 12 seconds"))
+precondition(!SearchRecovery.needsPreparation("Home has no saved index. Choose an indexed scope or create this index explicitly."))
+precondition(!SearchRecovery.needsPreparation("Index changed during search; restart pagination"))
 let defaults=UserDefaults(suiteName:name)!
 precondition(SearchQueryOptions.setting("sort","big",in:"engine sort:name ext:ts")=="engine ext:ts sort:big")
 precondition(SearchQueryOptions.setting("type",nil,in:"type:audio duration:<1s")=="duration:<1s")

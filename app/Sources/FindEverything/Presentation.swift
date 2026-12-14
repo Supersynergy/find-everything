@@ -1,6 +1,13 @@
 import Foundation
 import SwiftUI
 
+enum SearchRecovery {
+  /// The scope has a saved path list but its fast lookup is missing or unfinished (e.g. preparation was interrupted).
+  static func needsPreparation(_ message:String) -> Bool {
+    message.contains("fe prepare --index") || message.range(of:#"^Search exceeded \d+ seconds"#,options:.regularExpression) != nil
+  }
+}
+
 enum SearchQueryOptions {
   static func replacingText(_ text:String,in query:String) -> String {
     let keys:Set<String>=["name","ext","in","type","is","kind","size","dm","modified","sort","content","duration","channels","samplerate","width","height","favorites","fav","view","omit","learn","audio","video","image","case","word"]

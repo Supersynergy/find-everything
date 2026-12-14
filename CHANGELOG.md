@@ -2,6 +2,8 @@
 
 - macOS and Linux: a quieter look. The search field is larger, the scope picker sits inside it, and the default colors are muted. Choose Sage, Carbon, Walnut, Olive, Merlot or Bronze in Settings → Appearance; the earlier themes (Aurora and others) are under Customize colors and corners. Settings still on the old default switch to Sage; any other choice stays.
 - macOS and Linux: column headings account for the scrollbar. Hiding every quick filter also hides the empty bar.
+- macOS and Linux: when a scope's fast lookup is missing or its preparation was interrupted (for example by quitting during a rebuild), the app finishes preparing it, shows the progress and searches again, instead of failing with "Complete search exceeded 10 seconds; run fe prepare".
+- Linux: the window appears only once it can take keys, so letters typed right after it opens are no longer lost on slow or busy machines.
 - Linux: Flatpak bundle (x86_64, ARM64) with `fe`, `fd`, `ripgrep` and `fzf` inside; `docs/LINUX.md` explains installing it and the permissions it needs.
 
 ## 0.3.61

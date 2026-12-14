@@ -31,7 +31,7 @@ fail() { echo "FAIL: $*"; echo "--- app log"; grep -v '^$' /tmp/app.log 2>/dev/n
 cd /tmp
 export LANG=C.UTF-8 XDG_SESSION_TYPE=x11 NO_AT_BRIDGE=1 DISPLAY=:99
 mkdir -p ~/Documents ~/.config ~/.local/share/applications ~/.local/share/find-everything
-echo needle > ~/Documents/needle-report.txt
+echo needle > ~/Documents/needle-report.txt; echo other > ~/Documents/aaa-other.txt
 ~/FindEverything.AppImage --appimage-extract >/dev/null
 export B=/tmp/squashfs-root/usr/bin
 PATH="$PATH:$B" "$B/fe" index --index documents >/dev/null 2>&1 || fail "bundled core cannot index"
@@ -50,17 +50,22 @@ else APPIMAGE_EXTRACT_AND_RUN=1 "$HOME/FindEverything.AppImage" >/tmp/app.log 2>
 fi
 app=$!
 window=
-for i in $(seq 1 90); do window=$(xdotool search --name '^Find Everything$' 2>/dev/null | tail -1); [ -n "$window" ] && break; sleep 1; done
+# --onlyvisible: the window is mapped only once the UI can take keys. Typing starts right away, like a
+# person pressing the shortcut and typing at once; on a slow machine no letter may get lost.
+for i in $(seq 1 240); do window=$(xdotool search --onlyvisible --name '^Find Everything$' 2>/dev/null | tail -1); [ -n "$window" ] && break; sleep 0.5; done
 [ -n "$window" ] || { echo "FAIL: no window"; exit 1; }
-sleep 6
 kill -0 $app 2>/dev/null || { echo "FAIL: app exited"; exit 1; }
 if [ "${FE_FUSE:-}" = 1 ]; then grep -q 'FindEverything.*fuse' /proc/mounts || { echo "FAIL: not running from a FUSE mount"; exit 1; }; fi
 xdotool windowactivate --sync "$window" 2>/dev/null || true
-xdotool type --delay 150 needle; sleep 5
-xdotool key Down; sleep 1; xdotool key ctrl+c; sleep 2
-copied=$(LD_LIBRARY_PATH=/tmp/squashfs-root/usr/lib timeout 5 "$B/xclip" -o -selection clipboard 2>/dev/null)
+xdotool type --delay 80 needle
+clip() { LD_LIBRARY_PATH=/tmp/squashfs-root/usr/lib timeout 5 "$B/xclip" -o -selection clipboard 2>/dev/null; }
+# Results arrive at the machine's speed (emulated here), so copy until the hit is there; the query is typed once.
+copied=
+for i in $(seq 1 40); do xdotool key Down ctrl+c; sleep 1; copied=$(clip); [ "$copied" = "$HOME/Documents/needle-report.txt" ] && break; done
 import -window root "/tmp/shot.png" 2>/dev/null || true
-[ "$copied" = "$HOME/Documents/needle-report.txt" ] || { echo "FAIL: search in the window did not find the file (clipboard: $copied)"; exit 1; }
+[ "$copied" = "$HOME/Documents/needle-report.txt" ] || { echo "FAIL: search in the window did not find the file (clipboard: $copied; focus: $(xdotool getwindowfocus getwindowname 2>/dev/null))"; exit 1; }
+xdotool key ctrl+l ctrl+c; sleep 1
+[ "$(clip)" = needle ] || { echo "FAIL: letters typed right after the window appeared were lost (search field: $(clip))"; exit 1; }
 for f in /proc/[0-9]*/cmdline; do tr '\0' ' ' < "$f" 2>/dev/null; echo; done | grep -q '/usr/bin/fe serve ' || { echo "FAIL: the app did not start its bundled search service"; exit 1; }
 xdotool key Return; for i in $(seq 1 20); do [ -s /tmp/opened.path ] && break; sleep 1; done
 [ "$(cat /tmp/opened.path 2>/dev/null)" = "$HOME/Documents/needle-report.txt" ] || { echo "FAIL: opening the file did not reach the system application"; exit 1; }
@@ -73,5 +78,9 @@ grep -qx UI-OK /tmp/result || fail "$(cat /tmp/result)"
 echo "APPIMAGE-PASS"
 U
 su t -c "FE_FUSE=${FE_FUSE:-0} sh /tmp/user.sh" && ok=1 || ok=0
-if [ -d /out ] && [ -f /tmp/shot.png ]; then cp /tmp/shot.png "/out/shot-$ID-$(uname -m).png"; fi
+# A failure keeps its own picture so a later passing run cannot overwrite the evidence.
+if [ -d /out ] && [ -f /tmp/shot.png ]; then
+  if [ "$ok" = 1 ]; then cp /tmp/shot.png "/out/shot-$ID-$(uname -m).png"
+  else cp /tmp/shot.png "/out/fail-$ID-$(uname -m)-$(date +%H%M%S)-$$.png"; cp /tmp/app.log "/out/fail-$ID-$(uname -m)-$(date +%H%M%S)-$$.log" 2>/dev/null || true; fi
+fi
 [ "$ok" = 1 ] || exit 1

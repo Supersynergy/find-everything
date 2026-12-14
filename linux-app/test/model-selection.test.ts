@@ -44,3 +44,35 @@ test('results do not transfer a selection to unrelated files when selected paths
   expect([...model.rows]).toEqual([]);
   expect(model.current).toBeUndefined();
 });
+
+test('an unprepared scope resumes its preparation instead of showing a command to run', async () => {
+  const model = new Model();
+  const saved = { api: backend.api, feJson: backend.feJson };
+  const g = globalThis as unknown as { window?: unknown };
+  const hadWindow = 'window' in g, oldWindow = g.window;
+  g.window = { setTimeout, clearTimeout, setInterval, clearInterval };
+  const calls: string[][] = [];
+  let prepared!: () => void;
+  const preparing = new Promise<void>(resolve => { prepared = resolve; });
+  let searches = 0;
+  backend.api = (async () => {
+    if (searches++ === 0) throw new Error('Complete search exceeded 10 seconds; run fe prepare --index home');
+    return reply([a]);
+  }) as typeof backend.api;
+  backend.feJson = (async (args: string[]) => { calls.push(args); if (args[0] === 'prepare') { prepared(); return { ready: true }; } return []; }) as typeof backend.feJson;
+  try {
+    await (model as unknown as { runSearch(generation: number, preserve: boolean): Promise<void> }).runSearch(0, false);
+    expect(model.error).toBeUndefined();
+    await preparing;
+    expect(calls.some(args => args[0] === 'prepare' && args.includes('--index'))).toBe(true);
+    // The finished job reports and searches again; that search now succeeds.
+    for (let i = 0; i < 500 && (searches < 2 || model.searching || !model.toast); i++) await Bun.sleep(2);
+    expect(model.toast).toBe('Search index ready');
+    expect(searches).toBeGreaterThanOrEqual(2);
+    expect(model.error).toBeUndefined();
+    clearTimeout((model as unknown as { toastTimer: ReturnType<typeof setTimeout> }).toastTimer);
+  } finally {
+    Object.assign(backend, saved);
+    if (hadWindow) g.window = oldWindow; else delete g.window;
+  }
+});

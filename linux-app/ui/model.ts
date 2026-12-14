@@ -124,6 +124,7 @@ export class Model {
       await backend.windowMode(!this.windowMode, this.showTaskbar);
       this.ready = true;
       this.emit();
+      await this.present();
       if (!this.setupNeeded) {
         await this.loadPins();
         await this.loadIndexes();
@@ -131,8 +132,15 @@ export class Model {
         this.schedule();
         this.search();
       }
-    } catch (e) { this.error = message(e); this.ready = true; }
+    } catch (e) { this.error = message(e); this.ready = true; this.emit(); await this.present(); }
     this.emit();
+  }
+  /** The window starts hidden: show it only once the search field exists and has focus, so nothing typed is lost. */
+  private async present() {
+    if (typeof document === 'undefined') return;
+    for (let i = 0; i < 120 && !document.querySelector('#search'); i++) await new Promise(r => setTimeout(r, 16));
+    document.querySelector<HTMLInputElement>('#search')?.focus();
+    await backend.window('show').catch(() => {});
   }
   get setupNeeded() { const t = this.env.tools; return !this.env.feFound || !(t.includes('fd') || t.includes('fdfind')) || !t.includes('rg') || !t.includes('fzf'); }
 
@@ -304,6 +312,13 @@ export class Model {
     } catch (e) {
       if (generation !== this.generation) return;
       if (preserve) this.liveNote = 'Background refresh failed: ' + message(e);
+      else if (Q.needsPreparation(message(e)) && !this.indexing) {
+        // Finish the interrupted preparation instead of telling the user to run a command; it resumes where it
+        // stopped, shows its progress, and searches again when done.
+        this.pages.clear(); this.total = 0; this.searching = false;
+        void this.prepare();
+        return;
+      }
       else { this.error = message(e); this.pages.clear(); this.total = 0; }
       this.searching = false;
       this.emit();

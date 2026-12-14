@@ -26,6 +26,8 @@ struct App {
     live: AtomicBool,
     jobs: Mutex<HashMap<String, (u32, std::process::ChildStdin)>>,
     popup: AtomicBool,
+    /// The window has been shown at least once (by the UI when it is ready, or by the fallback).
+    presented: AtomicBool,
 }
 
 fn env_dir(name: &str, fallback: &str) -> PathBuf {
@@ -716,6 +718,7 @@ fn pick_folders(app: AppHandle, title: String) -> Vec<String> {
 }
 
 fn show(window: &WebviewWindow) {
+    window.state::<App>().presented.store(true, Ordering::SeqCst);
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
@@ -789,6 +792,18 @@ fn main() {
         )
         .manage(App::default())
         .setup(move |app| {
+            // The window starts hidden and the UI shows it once the search field has focus, so keys typed
+            // right after it appears are never lost to a page that is still loading (slow or busy machines).
+            // If the UI never gets that far, show the window anyway so its error is visible.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(45));
+                if !handle.state::<App>().presented.load(Ordering::SeqCst) {
+                    if let Some(w) = handle.get_webview_window("main") {
+                        show(&w);
+                    }
+                }
+            });
             if app.global_shortcut().register(hotkey).is_err() {
                 eprintln!("Alt+Space is unavailable");
             }
