@@ -248,7 +248,8 @@ struct DisplayPreferences: Codable, Equatable {
   var themeAccent2 = AppTheme().accent2
   var themeTint = AppTheme().tint
   var themeRadius = AppTheme().radius
-  var gradientOutlines = true
+  var gradientOutlines = AppTheme().gradient
+  private var themeVersion = 2
   var hiddenFilters: [String] = []
   var theme: AppTheme { AppTheme(accent:themeAccent,accent2:themeAccent2,tint:themeTint,radius:themeRadius,gradient:gradientOutlines) }
   mutating func apply(_ theme: AppTheme) {
@@ -257,7 +258,7 @@ struct DisplayPreferences: Codable, Equatable {
   init() {}
   enum CodingKeys: String, CodingKey {
     case appearance, compact, showPath, showType, showSize, showModified, showIcons, stripedRows, groupResults, habitRanking, rememberHistory, fontSize, debounceMs, nameColumnWidth, showQuickFilters, autoCatchUpMinutes
-    case themeAccent, themeAccent2, themeTint, themeRadius, gradientOutlines, hiddenFilters
+    case themeVersion, themeAccent, themeAccent2, themeTint, themeRadius, gradientOutlines, hiddenFilters
   }
   init(from decoder: Decoder) throws {
     self.init(); let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -283,6 +284,10 @@ struct DisplayPreferences: Codable, Equatable {
     if let v = try c.decodeIfPresent(Double.self, forKey: .themeTint), v.isFinite { themeTint = min(16, max(0, v)) }
     if let v = try c.decodeIfPresent(Double.self, forKey: .themeRadius), v.isFinite { themeRadius = min(14, max(0, v)) }
     gradientOutlines = try c.decodeIfPresent(Bool.self, forKey: .gradientOutlines) ?? gradientOutlines
+    // Migrate only the exact 0.3.61 default, never a later explicit choice of Aurora.
+    if !c.contains(.themeVersion), theme == AppTheme(accent: "5B57D9", accent2: "12B5CB", tint: 4, radius: 8, gradient: true) {
+      apply(AppTheme())
+    }
     hiddenFilters = Array((try c.decodeIfPresent([String].self, forKey: .hiddenFilters) ?? []).prefix(32))
   }
   static let key = "displayPreferences.v1"
@@ -324,13 +329,15 @@ struct SavedSearch: Codable, Identifiable, Equatable {
 
 struct SearchPalette {
   let background: String; let panel: String; let ink: String; let secondary: String; let rule: String; let accent: String
-  static let light = SearchPalette(background:"FFFFFF",panel:"F1F5F9",ink:"172333",secondary:"475569",rule:"76879C",accent:"1758B8")
-  static let dark = SearchPalette(background:"121923",panel:"1C2736",ink:"F2F5FA",secondary:"B8C7DB",rule:"7B8EA7",accent:"3166B7")
+  static let light = SearchPalette(background:"FFFFFF",panel:"F5F6F4",ink:"212622",secondary:"555D58",rule:"858B86",accent:AppTheme().accent)
+  static let dark = SearchPalette(background:"1C1E1D",panel:"262927",ink:"F5F6F3",secondary:"C6CBC7",rule:"919892",accent:AppTheme().accent)
   var theme = AppTheme()
   static func forScheme(_ scheme: ColorScheme) -> Self { (scheme == .dark ? Self.dark : Self.light).themed(AppTheme.current) }
   func themed(_ theme: AppTheme) -> Self {
     let t = theme.tint / 100
-    return SearchPalette(background:AppTheme.mix(background,theme.accent,t),panel:AppTheme.mix(panel,theme.accent,t),ink:ink,secondary:secondary,rule:rule,
+    let tintedPanel = AppTheme.mix(panel,theme.accent,t)
+    return SearchPalette(background:AppTheme.mix(background,theme.accent,t),panel:tintedPanel,ink:ink,
+      secondary:AppTheme.readable(secondary,on:tintedPanel),rule:rule,
       accent:AppTheme.readable(theme.accent,on:"FFFFFF"),theme:theme)
   }
   static func color(_ hex: String) -> Color {
@@ -343,6 +350,8 @@ struct SearchPalette {
   var muted: Color { Self.color(secondary) }
   var border: Color { Self.color(rule) }
   var selection: Color { Self.color(accent) }
+  var stripe: Color { Self.color(AppTheme.mix(background,panel,0.55)) }
+  var highlight: Color { Self.color(AppTheme.mix(background,theme.accent,ink == Self.dark.ink ? 0.28 : 0.12)) }
   /// Accent used as text or icon color on the panel.
   var accentText: Color { Self.color(AppTheme.readable(theme.accent,on:panel)) }
   var glow: Color { Self.color(theme.accent) }

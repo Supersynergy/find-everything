@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "find-everything-app"
-version = "0.3.61"
+version = "0.3.62"
 dependencies = [
  "gtk",
  "inotify",

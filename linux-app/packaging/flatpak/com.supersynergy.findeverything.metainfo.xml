@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.supersynergy.findeverything</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Find Everything</name>
+  <developer id="de.supersynergy"><name>SuperSynergy</name></developer>
+  <summary>Instant local file search</summary>
+  <description>
+    <p>Search file names and, if you like, the text inside files across your whole computer. Filters, preview, saved searches and a storage inspector are built in.</p>
+    <p>The Flatpak brings the search tools it needs. It can read all your files and open your own programs, because that is what a file search is for.</p>
+  </description>
+  <launchable type="desktop-id">com.supersynergy.findeverything.desktop</launchable>
+  <url type="homepage">https://github.com/Supersynergy/find-everything</url>
+  <url type="bugtracker">https://github.com/Supersynergy/find-everything/issues</url>
+  <categories><category>Utility</category></categories>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="@VERSION@" date="2026-12-14"/></releases>
+</component>

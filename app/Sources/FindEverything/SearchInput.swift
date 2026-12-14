@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SearchInput: NSViewRepresentable {
   @EnvironmentObject var m:Model
+  static let fontSize: CGFloat = 17
   let color:Color
   func makeCoordinator() -> Coordinator {Coordinator(m)}
   func makeNSView(context:Context) -> NSTextField {
@@ -10,7 +11,8 @@ struct SearchInput: NSViewRepresentable {
     field.focused = { [weak model=m] in if model?.inputFocus != .search {model?.inputFocus = .search} }
     field.isBordered=false;field.isBezeled=false;field.drawsBackground=false
     field.isEditable=true;field.isSelectable=true;field.focusRingType = .none
-    field.font = .systemFont(ofSize:15);field.delegate=context.coordinator
+    field.font = .systemFont(ofSize:Self.fontSize);field.delegate=context.coordinator
+    field.usesSingleLineMode = true; field.cell?.isScrollable = true
     field.setAccessibilityLabel("Search files and folders")
     field.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
     m.focusSearchField = { [weak field,weak model=m] selectAll in

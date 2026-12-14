@@ -57,7 +57,7 @@ function Toolbar({ m }: { m: Model }) {
   return <div class="toolbar">
     <label class="searchbox">
       <Icon name="search" />
-      <input id="search" ref={input} aria-label="Search files and folders" placeholder="Search files, wildcards (*, ?), or filters…" spellcheck={false} autocomplete="off"
+      <input id="search" ref={input} aria-label="Search files and folders" placeholder="Search files, folders or filters…" spellcheck={false} autocomplete="off"
         onInput={e => m.setQuery(e.currentTarget.value)} onFocus={() => { if (m.resultsFocused) m.set({ resultsFocused: false }); }} />
       {m.query && <button class="mini" aria-label="Clear search" title="Clear search · Esc" onClick={() => m.clearQuery()}><Icon name="clear" /></button>}
     </label>
@@ -527,7 +527,7 @@ function App() {
   return <div class="app" data-mode={m.windowMode ? 'window' : 'popup'}>
     {m.windowMode && <MenuBar m={m} />}
     <Toolbar m={m} />
-    {m.display.showQuickFilters && <QuickFilters m={m} />}
+    {m.display.showQuickFilters && Q.CHIPS.some(([label]) => !m.display.hiddenFilters.includes(label)) && <QuickFilters m={m} />}
     <Columns m={m} />
     {m.showSortBar && <SortBar m={m} />}
     {error && <div class="banner" role="alert"><span class="grow">{error}</span>

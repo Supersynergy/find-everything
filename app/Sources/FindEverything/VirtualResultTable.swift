@@ -35,7 +35,7 @@ private final class ResultScrollSurface:NSView {
       scroll.leadingAnchor.constraint(equalTo:leadingAnchor),scroll.trailingAnchor.constraint(equalTo:bar.leadingAnchor),
       scroll.topAnchor.constraint(equalTo:topAnchor),scroll.bottomAnchor.constraint(equalTo:bottomAnchor),
       bar.trailingAnchor.constraint(equalTo:trailingAnchor),bar.topAnchor.constraint(equalTo:topAnchor),
-      bar.bottomAnchor.constraint(equalTo:bottomAnchor),bar.widthAnchor.constraint(equalToConstant:NSScroller.scrollerWidth(for:.regular,scrollerStyle:.legacy))
+      bar.bottomAnchor.constraint(equalTo:bottomAnchor),bar.widthAnchor.constraint(equalToConstant:VirtualResultTable.scrollerWidth)
     ])
   }
   required init?(coder:NSCoder) {fatalError("Programmatic view only")}
@@ -75,6 +75,8 @@ private final class ResultTableView:NSTableView {
 
 struct VirtualResultTable: NSViewRepresentable {
   @EnvironmentObject var m: Model
+  static var scrollerWidth: CGFloat { NSScroller.scrollerWidth(for:.regular,scrollerStyle:.legacy) }
+  var narrow = false
   let row: (FEItem, Int) -> AnyView
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -133,6 +135,7 @@ struct VirtualResultTable: NSViewRepresentable {
     private var observation:NSObjectProtocol?
     private weak var surface:ResultScrollSurface?
     private var identity = -1, revision = -1, keyboard = -1
+    private var narrow = false
     private var selected = -1, display: DisplayPreferences?, pins: [String] = []
     private var selection=IndexSet()
     private var updating = false
@@ -291,10 +294,11 @@ struct VirtualResultTable: NSViewRepresentable {
       if identity != model.resultIdentity || shifted {
         identity = model.resultIdentity; table.reloadData(); scroll.contentView.scroll(to: .zero)
       } else if table.numberOfRows != window.count { table.noteNumberOfRowsChanged() }
-      let contentChanged = revision != model.virtualRevision || display != model.display || pins != model.pinnedPaths
+      let contentChanged = narrow != parent.narrow || revision != model.virtualRevision || display != model.display || pins != model.pinnedPaths
       let selectionChanged = selected != model.selected || selection != model.selectedRows
       if contentChanged || selectionChanged {
         let oldSelection = selection
+        narrow = parent.narrow
         revision = model.virtualRevision
         selected=model.selected;selection=model.selectedRows;display=model.display;pins=model.pinnedPaths
         let visible = table.rows(in: scroll.contentView.bounds)

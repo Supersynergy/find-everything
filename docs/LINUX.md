@@ -15,6 +15,21 @@ chmod +x FindEverything-*.AppImage
 - To update, replace the file. Indexes and settings stay where they are.
 - On Wayland, bind your desktop shortcut to the AppImage path followed by `--toggle`.
 
+## Flatpak
+
+`FindEverything-<version>-x86_64.flatpak` or `-aarch64.flatpak` is the window app with `fe`, `fd`, `ripgrep` and `fzf` inside, running in a Flatpak sandbox.
+
+```sh
+flatpak install --user ./FindEverything-*.flatpak      # fetches the GNOME 50 runtime from Flathub
+flatpak run com.supersynergy.findeverything
+```
+
+- Needs Flatpak and the Flathub remote (`flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
+- To update, install the newer file. Indexes stay in `~/.cache/findeverything` (shared with other installs of Find Everything), app settings in `~/.var/app/com.supersynergy.findeverything`.
+- On Wayland, bind your desktop shortcut to `flatpak run com.supersynergy.findeverything --toggle`.
+- Permissions: the app reads all your files (`--filesystem=host`), lists your installed applications (`host-os:ro`), and starts the terminal and "Open With" programs on your system through `flatpak-spawn` (`org.freedesktop.Flatpak`). That is what a file search needs, so the sandbox protects little here. Use the AppImage or the packages if you want to avoid that.
+- Not on Flathub. Flathub builds from source and reviews these permissions; this bundle is made from the same binaries as the packages.
+
 ## Packages
 
 Two packages:
@@ -51,7 +66,7 @@ Start **Find Everything** from your application menu or run `find-everything`.
 
 ## Colors
 
-**Settings → Appearance** has six color themes, your own accent and gradient color, background tint, corner radius, gradient outlines and the choice of quick filters.
+**Settings → Appearance** has six muted color themes (Sage, Carbon, Walnut, Olive, Merlot, Bronze) and the choice of quick filters. Under *Customize colors and corners* you set your own accent, background tint, corner radius and gradient outlines, or pick one of the earlier themes (Aurora, Ocean, Sunset, Forest, Graphite, Classic).
 
 ## Live updates
 
@@ -97,4 +112,6 @@ bun run package-linux              # CLI packages
 bun linux-app/scripts/build.ts     # window app
 bash scripts/check-linux-app.sh    # install it in a container and drive the window
 bash scripts/check-appimage.sh     # build the AppImage and start it on several distributions
+bun linux-app/scripts/flatpak.ts   # Flatpak bundle (after build.ts)
+bash scripts/check-flatpak.sh      # install the Flatpak in a container and search in its window
 ```

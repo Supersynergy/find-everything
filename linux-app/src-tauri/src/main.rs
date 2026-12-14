@@ -77,6 +77,15 @@ fn system_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     }
     c
 }
+/// Inside a Flatpak sandbox: the host's programs (terminal, application launcher) are reached through flatpak-spawn.
+fn flatpak() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some()
+}
+fn host_command(program: &str) -> Command {
+    let mut c = Command::new("flatpak-spawn");
+    c.arg("--host").arg(program);
+    c
+}
 fn fe_binary() -> PathBuf {
     std::env::var_os("FE_BIN")
         .map(PathBuf::from)
@@ -107,7 +116,7 @@ fn env_info() -> Value {
         "home": home(), "fe": fe_binary(), "feFound": fe_binary().is_file(), "tools": tools,
         "dataDir": data_dir(), "session": std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),
         // What a desktop shortcut has to run.
-        "launcher": std::env::var("APPIMAGE").unwrap_or_else(|_| "find-everything".into()),
+        "launcher": std::env::var("APPIMAGE").unwrap_or_else(|_| if flatpak() { "flatpak run com.supersynergy.findeverything".into() } else { "find-everything".into() }),
     })
 }
 
@@ -393,7 +402,7 @@ fn open_paths(paths: Vec<String>, app: Option<String>) -> Reply<()> {
             if !id.ends_with(".desktop") || id.contains('/') {
                 return Err("Invalid application".into());
             }
-            let mut c = system_command(tool("gtk-launch", "package libgtk-3-bin")?);
+            let mut c = if flatpak() { host_command("gtk-launch") } else { system_command(tool("gtk-launch", "package libgtk-3-bin")?) };
             c.arg(id.trim_end_matches(".desktop")).args(&paths);
             detach(c)
         }
@@ -429,6 +438,11 @@ fn desktop_apps() -> Vec<DesktopApp> {
     let mut dirs = vec![env_dir("XDG_DATA_HOME", ".local/share")];
     let system = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
     dirs.extend(system.split(':').map(PathBuf::from));
+    if flatpak() {
+        // The host's applications, as far as the sandbox may read them.
+        dirs.extend(["/run/host/usr/share", "/var/lib/flatpak/exports/share"].map(PathBuf::from));
+        dirs.push(home().join(".local/share/flatpak/exports/share"));
+    }
     let mut seen = HashMap::new();
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(dir.join("applications")) else { continue };
@@ -571,6 +585,11 @@ fn share(path: String) -> Reply<()> {
 
 #[tauri::command(async)]
 fn terminal(dir: String) -> Reply<()> {
+    if flatpak() {
+        let mut c = host_command("sh");
+        c.arg("-c").arg(r#"cd "$1" || exit 1; for t in "$TERMINAL" x-terminal-emulator gnome-terminal ptyxis kgx konsole xfce4-terminal kitty alacritty foot xterm; do [ -n "$t" ] && command -v "$t" >/dev/null 2>&1 && exec "$t"; done; exit 127"#).arg("sh").arg(dir);
+        return detach(c);
+    }
     let custom = std::env::var("TERMINAL").ok().and_then(|t| which(&t));
     let found = custom.or_else(|| {
         ["x-terminal-emulator", "gnome-terminal", "ptyxis", "kgx", "konsole", "xfce4-terminal", "kitty", "alacritty", "foot", "xterm"]

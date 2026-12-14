@@ -250,7 +250,7 @@ try {
   await step('Filter by Selected File Types', async () => { await fresh('invoice'); await pointer(`.result[data-path$="/${pdfName}"]`, 0); await pointer('.result[data-path$="/Invoice draft.pdf"]', 0, 'Control'); await until('two selected', async () => (await selectedPaths()).length === 2); await toast('2 selected'); await context(pdfName, 'Filter by Selected File Types'); await queryHas('ext:pdf'); });
 
   // ---------- settings ----------
-  await step(['Settings section', 'Theme'], async () => { await fresh(); await click('Search options'); await find('Settings section', '.settings'); await click('Dark', '.settings'); await until('dark', () => js(`return document.documentElement.dataset.theme === 'dark'`)); await screenshot(shots + '/settings-dark.png'); await click('System', '.settings'); });
+  await step(['Settings section', 'Mode'], async () => { await fresh(); await click('Search options'); await find('Settings section', '.settings'); await click('Dark', '.settings'); await until('dark', () => js(`return document.documentElement.dataset.theme === 'dark'`)); await screenshot(shots + '/settings-dark.png'); await click('System', '.settings'); });
   const look = (selector: string) => () => exists(selector);
   for (const [label, effect] of [
     ['Compact rows', () => js<boolean>(`return (document.querySelector('.result')?.offsetHeight ?? 0) < 36`)], ['Quick filter bar', look('.chips')], ['Alternating row backgrounds', look('.result.stripe')], ['File icons', look('.result .fileicon')],
@@ -433,12 +433,14 @@ try {
     await keys('Control', 'Shift', 'w'); await until('window', () => exists('.app[data-mode=window]'));
     if (outside.length) throw new Error('outside the popup: ' + outside.join(' | '));
   });
-  await step(['Color theme', 'Accent color', 'Gradient color', 'Background tint', 'Corner radius'], async () => {
+  await step(['Color theme', 'Customize colors and corners', 'Accent color', 'Gradient color', 'Background tint', 'Corner radius'], async () => {
     await fresh('invoice', pdfName); await settings('Appearance');
-    await click('Sunset', '.settings'); await stored('preset', s => s.display.themeAccent === '#c2410c' && s.display.themeAccent2 === '#db2777');
-    await until('preset applied', async () => (await cssVar('--glow')) === '#c2410c' && (await cssVar('--accent2')) === '#db2777');
-    await until('preset marked', () => js(`return document.querySelector('.swatch.chosen')?.textContent.trim() === 'Sunset'`));
-    // A very light accent must still give readable white text on the selected row.
+    await click('Walnut', '.settings'); await stored('preset', s => s.display.themeAccent === '#70523f' && s.display.themeAccent2 === '#a78871' && s.display.gradientOutlines === false);
+    await until('preset applied', async () => (await cssVar('--glow')) === '#70523f' && (await cssVar('--accent2')) === '#a78871');
+    await until('preset marked', () => js(`return document.querySelector('.swatch.chosen')?.textContent.trim() === 'Walnut'`));
+    await click('Customize colors and corners', '.settings');
+    // A very light accent must still give readable white text on filled controls.
+    await click('Gradient outlines', '.settings');
     await type('Accent color', '#ffe600', '.settings'); await type('Gradient color', '#a7f3d0', '.settings');
     await stored('custom colors', s => s.display.themeAccent === '#ffe600' && s.display.themeAccent2 === '#a7f3d0');
     for (const name of ['--accent', '--accent-end']) { const c = await cssVar(name); if (contrast(c, '#ffffff') < 4.5) throw new Error(`${name} ${c} is unreadable behind white text`); }
@@ -446,18 +448,19 @@ try {
     await type('Background tint', '12', '.settings'); await stored('tint', s => s.display.themeTint === 12);
     await type('Corner radius', '14', '.settings'); await stored('radius', s => s.display.themeRadius === 14);
     await until('radius applied', () => js(`return getComputedStyle(document.querySelector('.searchbox')).borderTopLeftRadius === '14px'`));
-    await click('Ocean', '.settings'); await stored('ocean', s => s.display.themeAccent === '#1668c7');
-    await reset(); await until('theme survives a restart of the window', async () => (await cssVar('--glow')) === '#1668c7' && (await cssVar('--tint')) === '12%');
+    await click('Olive', '.settings'); await stored('olive', s => s.display.themeAccent === '#596039' && s.display.themeTint === 0);
+    await type('Background tint', '12', '.settings');
+    await reset(); await until('theme survives a restart of the window', async () => (await cssVar('--glow')) === '#596039' && (await cssVar('--tint')) === '12%');
   });
   await step(['Gradient outlines', 'Reset theme'], async () => {
-    await fresh(); await settings('Appearance');
+    await fresh(); await settings('Appearance'); await click('Customize colors and corners', '.settings');
     const edge = () => js<string>(`return getComputedStyle(document.querySelector('.searchbox')).backgroundImage`);
-    if (!(await edge()).includes('gradient')) throw new Error('no gradient outline by default');
+    if ((await edge()).includes('gradient')) throw new Error('gradient outline by default');
     const before = await box('.searchbox');
-    await click('Gradient outlines', '.settings'); await until('solid', async () => !(await edge()).includes('gradient'));
+    await click('Gradient outlines', '.settings'); await until('gradient', async () => (await edge()).includes('gradient'));
     if (String(await box('.searchbox')) !== String(before)) throw new Error(`outline toggle moved the layout: ${before} -> ${await box('.searchbox')}`);
-    await click('Gradient outlines', '.settings'); await until('gradient again', async () => (await edge()).includes('gradient'));
-    await click('Reset theme', '.settings'); await stored('defaults', s => s.display.themeAccent === '#5b57d9' && s.display.themeTint === 4 && s.display.themeRadius === 8 && s.display.gradientOutlines === true);
+    await click('Reset theme', '.settings'); await stored('defaults', s => s.display.themeAccent === '#345e50' && s.display.themeTint === 0 && s.display.themeRadius === 9 && s.display.gradientOutlines === false);
+    await until('solid again', async () => !(await edge()).includes('gradient'));
     await click('Close settings', '.settings'); await until('closed', async () => !(await exists('.settings')));
     await fresh('invoice', pdfName); await Bun.sleep(600); await screenshot(shots + '/theme-light.png');
     await settings('Appearance'); await click('Dark', '.settings'); await until('dark', () => js(`return document.documentElement.dataset.theme === 'dark'`));
@@ -465,10 +468,10 @@ try {
   });
   await step('Quick filters', async () => {
     await fresh(); await settings('Appearance');
-    await click('Quick filters', '.settings'); await click('Apps', '.settings details');
+    await click('Quick filters', '.settings'); await click('Apps', '.settings details.quick-filters');
     await stored('hidden chip', s => s.display.hiddenFilters.includes('Apps'));
     await until('chip gone', async () => !(await exists('.chips [aria-label="Filter: Apps"]')));
-    await click('Apps', '.settings details'); await until('chip back', () => exists('.chips [aria-label="Filter: Apps"]'));
+    await click('Apps', '.settings details.quick-filters'); await until('chip back', () => exists('.chips [aria-label="Filter: Apps"]'));
   });
 
   // ---------- tray menu ----------

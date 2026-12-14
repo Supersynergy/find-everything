@@ -1,0 +1,44 @@
+# Built from the same binaries as the .deb/.rpm/AppImage (see linux-app/scripts/flatpak.ts).
+# Not meant for Flathub as it is: Flathub builds from source and reviews the permissions below.
+app-id: com.supersynergy.findeverything
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: find-everything
+finish-args:
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --device=dri
+  # Sound-model setup downloads packages.
+  - --share=network
+  # A file search has to read every folder; host-os lets it list the host's applications.
+  - --filesystem=host
+  - --filesystem=host-os:ro
+  # Terminal and "Open With" start host programs through flatpak-spawn.
+  - --talk-name=org.freedesktop.Flatpak
+  - --talk-name=org.freedesktop.FileManager1
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --own-name=org.kde.*
+  - --env=FE_EVENTS_HELPER=/app/lib/find-everything/fe-events
+# fe is a self-contained executable; stripping would cut off its payload.
+build-options:
+  strip: false
+  no-debuginfo: true
+modules:
+  - name: find-everything
+    buildsystem: simple
+    build-commands:
+      - cp -a bin lib share /app/
+      - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/com.supersynergy.findeverything.png
+      - install -Dm644 com.supersynergy.findeverything.desktop /app/share/applications/com.supersynergy.findeverything.desktop
+      - install -Dm644 com.supersynergy.findeverything.metainfo.xml /app/share/metainfo/com.supersynergy.findeverything.metainfo.xml
+    sources:
+      - type: dir
+        path: payload
+      - type: file
+        path: icon.png
+      - type: file
+        path: com.supersynergy.findeverything.desktop
+      - type: file
+        path: com.supersynergy.findeverything.metainfo.xml

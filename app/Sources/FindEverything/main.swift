@@ -2085,6 +2085,7 @@ func relTime(_ d:Date?,now:Date=Date()) -> String {
 }
 
 struct RowView: View {
+  var narrow = false
   @EnvironmentObject var m: Model
   @Environment(\.colorScheme) var scheme
   let item: FEItem
@@ -2093,8 +2094,8 @@ struct RowView: View {
   var pinned = false
   var stripe = false
   var palette: SearchPalette { .forScheme(scheme) }
-  var label: Color { selected ? .white : palette.text }
-  var secondary: Color { selected ? .white : palette.muted }
+  var label: Color { selected && palette.theme.gradient ? .white : palette.text }
+  var secondary: Color { selected ? label : palette.muted }
   var directory: Bool { item.indexedDirectory ?? ((meta?[.type] as? FileAttributeType) == .typeDirectory) }
   var fullDirectory: String { (item.path as NSString).deletingLastPathComponent.replacingOccurrences(of:Model.homeDirectory,with:"~") }
   var sizeValue: Double? {
@@ -2110,15 +2111,16 @@ struct RowView: View {
   }
   var body: some View {
     HStack(spacing: 10) {
-      if m.display.showIcons {
-        Image(nsImage:ResultIcons.icon(for:item.path,directory:directory)).resizable()
-          .frame(width:m.display.compact ? 16 : 24,height:m.display.compact ? 16 : 24)
-      }
-      if m.display.compact && m.display.showPath {
+      // Keep the header's filter-button gutter even when file icons are hidden.
+      Group {
+        if m.display.showIcons { Image(nsImage:ResultIcons.icon(for:item.path,directory:directory)).resizable() }
+        else { Color.clear }
+      }.frame(width:m.display.compact ? 16 : 24,height:m.display.compact ? 16 : 24)
+      if m.display.compact && m.display.showPath && !narrow {
         HStack(spacing:4) {
           if pinned {Image(systemName:"star.fill").font(.system(size:10)).foregroundStyle(secondary).accessibilityLabel("Favorite")}
           Text(item.name).font(.system(size:m.display.fontSize,weight:selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
-        }.foregroundStyle(label).frame(width:m.display.nameColumnWidth,alignment:.leading)
+        }.foregroundStyle(label).frame(minWidth:96,maxWidth:m.display.nameColumnWidth,alignment:.leading).layoutPriority(1)
         Text(fullDirectory).font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle).frame(minWidth:120,maxWidth:.infinity,alignment:.leading)
       } else {
         VStack(alignment:.leading,spacing:3) {
@@ -2129,7 +2131,7 @@ struct RowView: View {
           if !m.display.compact && m.display.showPath { Text(fullDirectory).font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle) }
         }.frame(minWidth:96,maxWidth:.infinity,alignment:.leading)
       }
-      if m.display.showType { Text(directory ? "Folder" : (item.path as NSString).pathExtension.uppercased()).lineLimit(1).frame(width:48,alignment:.leading) }
+      if m.display.showType && !narrow { Text(directory ? "Folder" : (item.path as NSString).pathExtension.uppercased()).lineLimit(1).frame(width:48,alignment:.leading) }
       if m.display.showSize { Text(directory ? "—" : sizeValue.map(humanSize) ?? "—").monospacedDigit().frame(width:68,alignment:.trailing) }
       if m.display.showModified {
         Text(modifiedValue.map {relTime($0)} ?? "—")
@@ -2140,13 +2142,21 @@ struct RowView: View {
     .font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary)
     .padding(.horizontal,14).padding(.vertical,m.display.compact ? 5 : 8)
     .frame(minHeight:m.display.compact ? 28 : 44)
-    .background(selected ? AnyShapeStyle(palette.fill) : AnyShapeStyle(stripe && m.display.stripedRows ? palette.surface : palette.paper))
+    .background {
+      if selected && palette.theme.gradient { palette.fill }
+      else if selected { palette.highlight }
+      else { stripe && m.display.stripedRows ? palette.stripe : palette.paper }
+    }
+    .overlay(alignment:.leading) {
+      if selected && !palette.theme.gradient { Rectangle().fill(palette.accentText).frame(width:3) }
+    }
     .accessibilityAddTraits(selected ? .isSelected : [])
     .contentShape(Rectangle())
   }
 }
 
 struct ResultColumnsView: View {
+  var narrow = false
   @EnvironmentObject var m: Model
   @Environment(\.colorScheme) var scheme
   private var palette:SearchPalette {.forScheme(scheme)}
@@ -2159,8 +2169,8 @@ struct ResultColumnsView: View {
       } label: {
       HStack(spacing:3) {
         Text(column.title).lineLimit(1)
-        Image(systemName:direction ?? "arrow.up.arrow.down").font(.system(size:8,weight:.bold)).frame(width:9)
-        Circle().fill(filtered ? palette.selection : Color.clear).frame(width:4,height:4)
+        if let direction { Image(systemName:direction).font(.system(size:9,weight:.bold)).foregroundStyle(palette.accentText) }
+        if filtered { Circle().fill(palette.accentText).frame(width:4,height:4) }
       }.foregroundStyle(filtered || direction != nil ? palette.text : palette.muted).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel("Sort by \(column.title)")
         .help("Sort by \(column.title) · click again to reverse · right-click to filter")
@@ -2175,9 +2185,9 @@ struct ResultColumnsView: View {
           .help("Filters · ⌘⇧3")
           // The filters live in their own popover so opening them never pushes the results down.
           .popover(isPresented:Binding(get:{m.columnFilter != nil},set:{if !$0 {m.columnFilter=nil}}),arrowEdge:.bottom) {ResultFiltersView().environmentObject(m)}
-        if m.display.compact && m.display.showPath {
+        if m.display.compact && m.display.showPath && !narrow {
           heading(.name)
-            .frame(width:m.display.nameColumnWidth,alignment:.leading)
+            .frame(minWidth:96,maxWidth:m.display.nameColumnWidth,alignment:.leading).layoutPriority(1)
             .overlay(alignment:.trailing) {
               ColumnResizeDivider(width:$m.display.nameColumnWidth,palette:palette)
             }
@@ -2185,10 +2195,11 @@ struct ResultColumnsView: View {
         } else {
           heading(.name).frame(minWidth:96,maxWidth:.infinity,alignment:.leading)
         }
-        if m.display.showType {heading(.type).frame(width:48,alignment:.leading)}
+        if m.display.showType && !narrow {heading(.type).frame(width:48,alignment:.leading)}
         if m.display.showSize {heading(.size).frame(width:68,alignment:.trailing)}
         if m.display.showModified {heading(.modified).frame(width:72,alignment:.trailing)}
-      }.font(.system(size:11,weight:.semibold)).padding(.horizontal,14).padding(.vertical,8)
+      }.font(.system(size:11,weight:.semibold)).padding(.leading,14)
+        .padding(.trailing,14 + VirtualResultTable.scrollerWidth).padding(.vertical,8)
       let active=ResultColumn.allCases.filter{!$0.filters(in:m.query).isEmpty}
       let activeFolder=SearchQueryOptions.unquoted(SearchQueryOptions.value("in",in:m.query)).trimmingCharacters(in:.whitespacesAndNewlines)
       if activeFolder.hasPrefix("/") || activeFolder.hasPrefix("~") {
@@ -2348,14 +2359,16 @@ struct DetailView: View {
 }
 
 struct Labeled: View {
+  @Environment(\.colorScheme) var scheme
   let title: String; let value: String
   init(_ t: String, value: String) { title = t; self.value = value }
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(title.uppercased()).font(.system(size: 9, weight: .semibold))
-        .foregroundStyle(.tertiary)
+      let palette = SearchPalette.forScheme(scheme)
+      Text(title.uppercased()).font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(palette.muted)
       Text(value).textSelection(.enabled).lineLimit(3)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(palette.text)
     }
   }
 }
@@ -2381,6 +2394,7 @@ struct SetupView: View {
 }
 
 struct SearchView: View {
+  @State private var narrow = false
   @EnvironmentObject var m: Model
   @Environment(\.colorScheme) var scheme
   var palette: SearchPalette { .forScheme(scheme) }
@@ -2388,13 +2402,19 @@ struct SearchView: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
-        HStack(spacing: 6) {
-          Image(systemName: "magnifyingglass").foregroundStyle(palette.muted)
-          SearchInput(color:palette.text).frame(height:19)
+        HStack(spacing: 9) {
+          Image(systemName: "magnifyingglass").font(.system(size:16,weight:.medium)).foregroundStyle(palette.accentText)
+          SearchInput(color:palette.text).frame(maxWidth:.infinity).frame(height:24)
             .accessibilityLabel("Search files and folders")
-            .padding(.trailing, m.query.isEmpty ? 0 : 14)
+            .padding(.trailing, m.query.isEmpty ? 0 : 26)
             .overlay(alignment:.leading) {
-              if m.query.isEmpty { Text("Search files, wildcards (*, ?), or filters…").font(.system(size:15)).foregroundStyle(palette.muted).allowsHitTesting(false).accessibilityHidden(true) }
+              if m.query.isEmpty {
+                ViewThatFits(in:.horizontal) {
+                  Text("Search files, folders or filters…")
+                  Text("Search files…")
+                  Text("Search")
+                }.font(.system(size:SearchInput.fontSize)).lineLimit(1).foregroundStyle(palette.muted).allowsHitTesting(false).accessibilityHidden(true)
+              }
             }
             // Cancel button like NSSearchField: one click clears, Esc and ⌘Z
             // stay equivalent.
@@ -2402,7 +2422,7 @@ struct SearchView: View {
               if !m.query.isEmpty {
                 Button {m.clearQuery()} label: {
                   Image(systemName:"xmark.circle.fill")
-                    .font(.system(size:12,weight:.semibold))
+                    .font(.system(size:14,weight:.medium)).frame(width:24,height:24)
                     .foregroundStyle(palette.muted)
                     .contentShape(Rectangle())
                 }
@@ -2411,10 +2431,12 @@ struct SearchView: View {
                 .accessibilityLabel("Clear search")
               }
             }
+          Divider().frame(height:20)
+          ScopePickerButton()
         }
-          .padding(.horizontal,9).padding(.vertical,7).background(palette.paper)
+          .padding(.leading,13).padding(.trailing,4).frame(height:44).background(palette.paper)
           .contentShape(Rectangle())
-          .onTapGesture { m.focusSearch() }
+          .onTapGesture { if !m.showScopePicker { m.focusSearch() } }
           .themedOutline(palette,focused:m.inputFocus == .search)
           .onChange(of: m.query) { m.onQueryChange($0) }
           .onAppear { m.focusSearch() }
@@ -2430,13 +2452,11 @@ struct SearchView: View {
             }
             if m.resultFocused {m.focusResults()} else {m.focusSearch()}
           }
-        ScopePickerButton()
-        Divider().frame(height: 16)
         Toggle(isOn:Binding(get:{m.includesFileContents},set:{m.setIncludeFileContents($0)})) {
           Label(m.includesFileContents ? "Names + contents" : "Names",
                 systemImage:m.includesFileContents ? "doc.text.fill" : "doc")
         }
-        .toggleStyle(.button).controlSize(.small).fixedSize()
+        .toggleStyle(.button).controlSize(.regular).fixedSize()
         .accessibilityLabel("Include file contents")
         .help(m.includesFileContents ? "Search names only · ⌘⇧I" : "Also search indexed text inside files · ⌘⇧I")
         Menu {
@@ -2450,7 +2470,7 @@ struct SearchView: View {
             }
           }
         } label: { Image(systemName: m.savedSearches.isEmpty ? "bookmark" : "bookmark.fill") }
-          .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Saved searches").help("Saved searches & bookmarks")
+          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Saved searches").help("Saved searches & bookmarks")
         Button {m.showSortBar.toggle()} label:{
           Image(systemName:"arrow.up.arrow.down")
             .foregroundStyle(m.showSortBar || SearchQueryOptions.value("sort", in: m.query) != nil ? palette.accentText : palette.text)
@@ -2458,25 +2478,9 @@ struct SearchView: View {
           .accessibilityLabel(m.showSortBar ? "Collapse sort bar" : "Expand sort bar").help("Sort options · ⌘⇧S")
         Button {m.setQueryOption("favorites",SearchQueryOptions.value("favorites",in:m.query)=="true" ? nil : "true")} label:{
           Image(systemName:SearchQueryOptions.value("favorites",in:m.query)=="true" ? "star.fill" : "star")
-            .foregroundStyle(SearchQueryOptions.value("favorites",in:m.query)=="true" ? Color.orange : palette.text)
+            .foregroundStyle(SearchQueryOptions.value("favorites",in:m.query)=="true" ? palette.accentText : palette.text)
         }.buttonStyle(.borderless).accessibilityLabel("Filter favorites").help("Favorites only · combine with other filters")
         Divider().frame(height: 16)
-        Button { m.refreshScope(m.scope) } label: {
-          if m.indexing || m.backgroundSyncing {
-            ProgressView().controlSize(.mini).frame(width: 14, height: 14)
-          } else {
-            Image(systemName: "arrow.triangle.2.circlepath")
-          }
-        }
-          .buttonStyle(.borderless)
-          .accessibilityLabel("Smart catch-up index")
-          .help(m.backgroundSyncing ? m.backgroundSyncNote : "Smart catch-up \(m.scope.label) (~1–3s, non-blocking, zero disk writes when idle)")
-          .disabled(m.indexing || m.backgroundSyncing)
-        Button { m.indexFolder() } label: { Image(systemName: "folder.badge.plus") }
-          .buttonStyle(.borderless)
-          .accessibilityLabel("Index folder or project")
-          .help("Add a folder or project index")
-          .disabled(m.indexing)
         Button { m.showDetail.toggle() } label: {
           Image(systemName: "sidebar.right")
             .foregroundStyle(m.showDetail ? palette.accentText : palette.text)
@@ -2484,12 +2488,15 @@ struct SearchView: View {
           .buttonStyle(.borderless)
           .accessibilityLabel(m.showDetail ? "Hide preview pane" : "Show preview pane")
           .help("Toggle preview pane · ⌘D")
-        Button { m.toggleWindowMode?() } label: { Image(systemName: m.windowMode ? "rectangle.compress.vertical" : "macwindow") }
-          .buttonStyle(.borderless)
-          .accessibilityLabel(m.windowMode ? "Switch to popup mode" : "Switch to window mode")
-          .help("Switch window / popup · ⌘⇧W")
-        Button {m.showStorageInspector=true} label:{Image(systemName:"internaldrive")}
-          .buttonStyle(.borderless).accessibilityLabel("Storage Inspector").help("Storage Inspector — Disk usage, duplicates & safe cleanup · ⌥⌘S")
+        Menu {
+          Button("Refresh index: \(m.scope.label)") { m.refreshScope(m.scope) }.disabled(m.indexing || m.backgroundSyncing)
+          Button("Index folder or project…") { m.indexFolder() }.disabled(m.indexing)
+          Button("Storage Inspector…") { m.showStorageInspector = true }
+          Divider()
+          Button(m.windowMode ? "Switch to popup" : "Switch to window") { m.toggleWindowMode?() }
+        } label: { Image(systemName:"ellipsis.circle") }
+          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+          .accessibilityLabel("Index and window options").help("Index folders, inspect storage or change window mode")
           .sheet(isPresented:$m.showStorageInspector,onDismiss:{m.focusSearch()}) {
             SpaceInspector(executable:m.fePath,initialRoot:m.storageRoot) { query in
               m.query = query
@@ -2501,15 +2508,16 @@ struct SearchView: View {
           .help("Settings & De-index · ⌘,")
           .popover(isPresented: $m.showOptions, arrowEdge: .bottom) { SearchOptionsView().environmentObject(m) }
       }
-      .foregroundStyle(palette.text).padding(.horizontal,14).padding(.vertical,9).background(palette.surface)
-      .overlay(alignment:.top) { if palette.theme.gradient { LinearGradient(colors:[palette.glow,SearchPalette.color(palette.theme.accent2),palette.glow],startPoint:.leading,endPoint:.trailing).frame(height:2).allowsHitTesting(false) } }
-      if m.display.showQuickFilters {
-        Divider()
+      .foregroundStyle(palette.text).padding(.horizontal,14).padding(.top,12)
+      .padding(.bottom,QuickFilterBar.isVisible(m.display) ? 5 : 12).background(palette.paper)
+      if QuickFilterBar.isVisible(m.display) {
         QuickFilterBar()
       }
       Divider()
       // The header keeps the same width as the rows when the preview pane is open.
-      ResultColumnsView().padding(.trailing, m.showDetail && m.currentItem != nil && !m.items.isEmpty ? 281 : 0).background(palette.surface)
+      ResultColumnsView(narrow:narrow)
+        .onGeometryChange(for:Bool.self) { $0.size.width < 550 } action: { narrow = $0 }
+        .padding(.trailing, m.showDetail && m.currentItem != nil && !m.items.isEmpty ? 281 : 0).background(palette.surface)
       ResultSortBar()
       if let error = m.actionError ?? m.errorMessage ?? m.shortcutWarning {
         HStack {
@@ -2547,12 +2555,12 @@ struct SearchView: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
           HStack(spacing: 0) {
-            VirtualResultTable {item,row in
+            VirtualResultTable(narrow:narrow) {item,row in
               AnyView(VStack(spacing:0) {
                 if m.hasResultGroups {
                   Text(m.headerBefore(row) ?? "").font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,14).frame(height:20)
                 }
-                RowView(item:item,selected:m.selectedRows.contains(row),meta:(item.indexedSize == nil || item.indexedDirectory == nil) ? m.meta(for:item.path) : nil,
+                RowView(narrow:narrow,item:item,selected:m.selectedRows.contains(row),meta:(item.indexedSize == nil || item.indexedDirectory == nil) ? m.meta(for:item.path) : nil,
                               pinned:m.pinnedSet.contains(item.path),stripe:row % 2 == 1)
                 .environmentObject(m)
               })
@@ -2611,7 +2619,7 @@ struct SearchView: View {
         Button {m.refreshResults()} label:{Image(systemName:"arrow.clockwise").frame(width:16,height:16)}
           .buttonStyle(.plain).help("Refresh results · ⌘R").accessibilityLabel("Refresh results")
         Text(!m.items.isEmpty
-          ? m.showingStartupCache ? "\(m.totalMatches ?? m.items.count) cached paths" : "\(m.totalMatches ?? m.items.count)\(m.resultIsProvisional ? "+" : "") results · \(m.lastMs)ms"
+          ? m.showingStartupCache ? "\((m.totalMatches ?? m.items.count).formatted()) cached paths" : "\((m.totalMatches ?? m.items.count).formatted())\(m.resultIsProvisional ? "+" : "") results · \(m.lastMs) ms"
           : m.scope.label)
           .font(.system(size: 11)).monospacedDigit().foregroundStyle(palette.muted)
         Button { m.showHelp = true } label: {
@@ -3535,7 +3543,7 @@ struct RootView: View {
     }
     .frame(minWidth: 640, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
     .background(SearchPalette.forScheme(scheme).paper)
-    .tint(SearchPalette.forScheme(scheme).selection)
+    .tint(SearchPalette.forScheme(scheme).accentText)
     .preferredColorScheme(m.display.colorScheme)
     .onChange(of:m.display.habitRanking) { _ in m.onQueryChange(m.query,force:true) }
     .cornerRadius(12)

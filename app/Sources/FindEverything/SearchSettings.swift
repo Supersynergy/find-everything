@@ -23,30 +23,55 @@ struct SearchOptionsView: View {
         VStack(alignment:.leading,spacing:14) { content }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
       }
     }.font(.system(size:13)).foregroundStyle(palette.text).padding(18)
-      .frame(width:520,height:440).background(palette.paper).tint(palette.selection)
-      .overlay { if palette.theme.gradient { RoundedRectangle(cornerRadius:palette.theme.radius+2).strokeBorder(palette.edge,lineWidth:1.5).allowsHitTesting(false) } }
+      .frame(width:520,height:440).background(palette.paper).tint(palette.accentText)
   }
   private var themeEditor: some View {
     VStack(alignment:.leading,spacing:10) {
-      Text("Color theme")
-      LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:3),spacing:6) {
-        ForEach(AppTheme.presets,id:\.name) { preset in
-          let chosen = m.display.theme.presetName == preset.name
-          Button { m.display.themeAccent = preset.accent; m.display.themeAccent2 = preset.accent2; m.display.gradientOutlines = preset.gradient } label: {
-            HStack(spacing:4) {
-              Circle().fill(LinearGradient(colors:[SearchPalette.color(preset.accent),SearchPalette.color(preset.accent2)],startPoint:.topLeading,endPoint:.bottomTrailing)).frame(width:12,height:12)
-              Text(preset.name).font(.system(size:11,weight:chosen ? .semibold : .regular)).lineLimit(1)
-            }.frame(maxWidth:.infinity).padding(.horizontal,6).padding(.vertical,5)
-              .overlay(RoundedRectangle(cornerRadius:palette.theme.radius).strokeBorder(chosen ? AnyShapeStyle(palette.edge) : AnyShapeStyle(palette.border.opacity(0.5)),lineWidth:1.5))
-              .contentShape(Rectangle())
+      HStack {
+        Text("Color theme").fontWeight(.semibold)
+        if !AppTheme.finishes.contains(where: { $0.theme == m.display.theme }) {
+          Text(m.display.theme.presetName).foregroundStyle(palette.muted)
+        }
+        Spacer()
+        Button("Reset theme") { m.display.apply(AppTheme()) }
+          .controlSize(.small).disabled(m.display.theme == AppTheme())
+      }
+      LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),count:3),spacing:8) {
+        ForEach(AppTheme.finishes,id:\.name) { finish in
+          let chosen = m.display.theme.presetName == finish.name
+          Button { m.display.apply(finish.theme) } label: {
+            HStack(spacing:8) {
+              Circle().fill(SearchPalette.color(finish.theme.accent)).frame(width:16,height:16)
+              Text(finish.name).font(.system(size:12,weight:chosen ? .semibold : .regular))
+              Spacer()
+              if chosen { Image(systemName:"checkmark").fontWeight(.semibold) }
+            }
+            .padding(.horizontal,10).frame(height:36)
+            .background(chosen ? palette.highlight : palette.surface, in:RoundedRectangle(cornerRadius:7))
+            .overlay(RoundedRectangle(cornerRadius:7).strokeBorder(chosen ? palette.accentText : palette.border.opacity(0.25)))
+            .contentShape(Rectangle())
           }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
         }
       }
-      ColorPicker("Accent color",selection:themeColor(\.themeAccent),supportsOpacity:false)
-      ColorPicker("Gradient color",selection:themeColor(\.themeAccent2),supportsOpacity:false)
-      HStack { Text("Background tint"); Slider(value:$m.display.themeTint,in:0...16,step:1);Text("\(Int(m.display.themeTint)) %").monospacedDigit().frame(width:48) }
-      HStack { Text("Corner radius"); Slider(value:$m.display.themeRadius,in:0...14,step:1);Text("\(Int(m.display.themeRadius)) pt").monospacedDigit().frame(width:48) }
-      HStack { Toggle("Gradient outlines",isOn:$m.display.gradientOutlines); Spacer(); Button("Reset theme") { m.display.apply(AppTheme()) } }
+      DisclosureGroup("Customize colors and corners") {
+        VStack(alignment:.leading,spacing:10) {
+          HStack {
+            ColorPicker("Accent color",selection:themeColor(\.themeAccent),supportsOpacity:false)
+            Spacer()
+            Menu("Earlier themes") {
+              ForEach(AppTheme.presets,id:\.name) { p in
+                Button(p.name) { m.display.apply(AppTheme.earlier(p)) }
+              }
+            }.fixedSize()
+          }
+          HStack {
+            Toggle("Gradient outlines",isOn:$m.display.gradientOutlines)
+            if m.display.gradientOutlines { ColorPicker("Gradient color",selection:themeColor(\.themeAccent2),supportsOpacity:false) }
+          }
+          HStack { Text("Background tint"); Slider(value:$m.display.themeTint,in:0...16,step:1);Text("\(Int(m.display.themeTint)) %").monospacedDigit().frame(width:48) }
+          HStack { Text("Corner radius"); Slider(value:$m.display.themeRadius,in:0...14,step:1);Text("\(Int(m.display.themeRadius)) pt").monospacedDigit().frame(width:48) }
+        }.padding(.top,8)
+      }
     }
   }
   private func themeColor(_ key: WritableKeyPath<DisplayPreferences,String>) -> Binding<Color> {
@@ -64,7 +89,7 @@ struct SearchOptionsView: View {
   }
   private var appearance: some View {
     VStack(alignment:.leading,spacing:12) {
-      Picker("Theme",selection:$m.display.appearance) { Text("System").tag("system");Text("Light").tag("light");Text("Dark").tag("dark") }.pickerStyle(.segmented)
+      Picker("Mode",selection:$m.display.appearance) { Text("System").tag("system");Text("Light").tag("light");Text("Dark").tag("dark") }.pickerStyle(.segmented)
       themeEditor
       Divider()
       HStack { Text("Text size"); Slider(value:$m.display.fontSize,in:12...17,step:1);Text("\(Int(m.display.fontSize)) pt").monospacedDigit().frame(width:42) }

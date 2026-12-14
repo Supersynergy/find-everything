@@ -1,3 +1,9 @@
+## 0.3.62
+
+- macOS and Linux: a quieter look. The search field is larger, the scope picker sits inside it, and the default colors are muted. Choose Sage, Carbon, Walnut, Olive, Merlot or Bronze in Settings → Appearance; the earlier themes (Aurora and others) are under Customize colors and corners. Settings still on the old default switch to Sage; any other choice stays.
+- macOS and Linux: column headings account for the scrollbar. Hiding every quick filter also hides the empty bar.
+- Linux: Flatpak bundle (x86_64, ARM64) with `fe`, `fd`, `ripgrep` and `fzf` inside; `docs/LINUX.md` explains installing it and the permissions it needs.
+
 ## 0.3.61
 
 - Color themes on macOS and Linux: presets, accent and gradient color, background tint, corner radius, gradient outlines; picked colors stay readable. Quick filters can be hidden.

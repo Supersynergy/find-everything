@@ -4,7 +4,7 @@ import { backend } from './backend';
 import { Icon } from './icons';
 import { scopeLabel, type Display, type Model } from './model';
 import * as Q from './query';
-import { DEFAULT_THEME, isHex, PRESETS, presetName } from './theme';
+import { DEFAULT_THEME, earlierTheme, finishTheme, FINISHES, isHex, PRESETS, presetName } from './theme';
 
 const PAGES = ['Appearance', 'Search', 'Opening', 'Indexes', 'Audio', 'Help'];
 
@@ -38,21 +38,28 @@ export function Settings({ m }: { m: Model }) {
       <div class="segmented" role="tablist" aria-label="Settings section">{PAGES.map(p => <button role="tab" key={p} aria-selected={p === page} class={p === page ? 'active' : ''} onClick={() => m.set({ settingsPage: p })}>{p}</button>)}</div>
       <div class="scroll">
         {page === 'Appearance' && <>
-          <div class="row">Theme<div class="segmented grow">{(['system', 'light', 'dark'] as const).map(t => <button key={t} class={m.display.appearance === t ? 'active' : ''} onClick={() => m.setDisplay({ appearance: t })}>{t[0].toUpperCase() + t.slice(1)}</button>)}</div></div>
-          <div class="row wrap themes" role="radiogroup" aria-label="Color theme"><span class="field">Color theme</span>
-            {PRESETS.map(([name, a, b, outlines]) => <button key={name} role="radio" aria-checked={presetName(m.display) === name} class={'swatch' + (presetName(m.display) === name ? ' chosen' : '')} onClick={() => m.setDisplay({ themeAccent: a, themeAccent2: b, gradientOutlines: outlines })}>
-              <i style={{ background: `linear-gradient(135deg, ${a}, ${b})` }} />{name}</button>)}
+          <div class="row">Mode<div class="segmented grow">{(['system', 'light', 'dark'] as const).map(t => <button key={t} class={m.display.appearance === t ? 'active' : ''} onClick={() => m.setDisplay({ appearance: t })}>{t[0].toUpperCase() + t.slice(1)}</button>)}</div></div>
+          <div class="row"><b class="grow">Color theme</b>{button('Reset theme', () => m.setDisplay({ ...DEFAULT_THEME }), presetName(m.display) === 'Sage')}</div>
+          <div class="swatches" role="radiogroup" aria-label="Color theme">
+            {FINISHES.map(([name, a, b]) => { const chosen = presetName(m.display) === name; return <button key={name} role="radio" aria-checked={chosen} class={'swatch' + (chosen ? ' chosen' : '')}
+              onClick={() => m.setDisplay(finishTheme(a, b))}><i style={{ background: a }} />{name}{chosen && <Icon name="check" size={12} />}</button>; })}
           </div>
-          {color('Accent color', 'themeAccent')}
-          {color('Gradient color', 'themeAccent2')}
-          {range('Background tint', 'themeTint', 16, ' %')}
-          {range('Corner radius', 'themeRadius', 14, ' px')}
-          <div class="row">{display('Gradient outlines', 'gradientOutlines')}<span class="grow" />{button('Reset theme', () => m.setDisplay({ ...DEFAULT_THEME }))}</div>
+          <details><summary>Customize colors and corners</summary>
+            <div class="stack">
+              {color('Accent color', 'themeAccent')}
+              {m.display.gradientOutlines && color('Gradient color', 'themeAccent2')}
+              {range('Background tint', 'themeTint', 16, ' %')}
+              {range('Corner radius', 'themeRadius', 14, ' px')}
+              <div class="row">{display('Gradient outlines', 'gradientOutlines')}<span class="grow" />
+                <select aria-label="Earlier themes" value="" onChange={e => { const p = PRESETS.find(x => x[0] === e.currentTarget.value); if (p) m.setDisplay(earlierTheme(p[1], p[2], p[3])); }}>
+                  <option value="">Earlier themes…</option>{PRESETS.map(([name]) => <option key={name} value={name}>{name}</option>)}</select></div>
+            </div>
+          </details>
           <hr />
           {slider('Text size', 'fontSize', 12, 17, 1)}
           {slider('Name column', 'nameColumnWidth', 120, 560, 10)}
           {display('Compact rows', 'compact')}{display('Quick filter bar', 'showQuickFilters')}
-          <details><summary>Quick filters</summary><div class="row wrap">{Q.CHIPS.map(([label]) => <span key={label}>{toggle(label, !m.display.hiddenFilters.includes(label), on => m.setDisplay({ hiddenFilters: on ? m.display.hiddenFilters.filter(l => l !== label) : [...m.display.hiddenFilters, label] }))}</span>)}</div></details>
+          <details class="quick-filters"><summary>Quick filters</summary><div class="row wrap">{Q.CHIPS.map(([label]) => <span key={label}>{toggle(label, !m.display.hiddenFilters.includes(label), on => m.setDisplay({ hiddenFilters: on ? m.display.hiddenFilters.filter(l => l !== label) : [...m.display.hiddenFilters, label] }))}</span>)}</div></details>
           {display('Alternating row backgrounds', 'stripedRows')}{display('File icons', 'showIcons')}{view('Keyboard hints', 'keyboardHints')}
           <b>Result columns</b>
           <div class="row">{display('Path', 'showPath')}{display('Type', 'showType')}{display('Size', 'showSize')}{display('Modified', 'showModified')}</div>

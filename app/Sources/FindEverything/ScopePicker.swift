@@ -46,7 +46,7 @@ struct ScopePickerButton: View {
       HStack(spacing: 5) {
         Image(systemName: scopeIcon)
           .font(.system(size: 11, weight: .medium))
-          .foregroundStyle(palette.selection)
+          .foregroundStyle(palette.accentText)
         Text(m.scope.label)
           .font(.system(size: 12, weight: .medium))
           .lineLimit(1)
@@ -62,9 +62,8 @@ struct ScopePickerButton: View {
       }
       .padding(.horizontal, 9)
       .padding(.vertical, 5)
-      .frame(minWidth: 112, maxWidth: 185, alignment: .leading)
-      .background(palette.paper)
-      .themedOutline(palette, focused: m.showScopePicker)
+      .frame(maxWidth: 160, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Search scope: \(m.scope.label)")
@@ -258,7 +257,7 @@ struct ScopePickerPopover: View {
             ZStack(alignment: .bottomTrailing) {
               Image(systemName: iconFor(s))
                 .font(.system(size: 12))
-                .foregroundStyle(selected ? palette.selection : (isIndexed ? palette.text : palette.muted))
+                .foregroundStyle(selected ? palette.accentText : (isIndexed ? palette.text : palette.muted))
                 .frame(width: 16)
               Circle()
                 .fill(isIndexed ? Color.green : palette.border)
@@ -403,7 +402,10 @@ struct QuickFilterBar: View {
   @Environment(\.colorScheme) var scheme
   private var palette: SearchPalette { .forScheme(scheme) }
 
-  private var chips: [QuickFilterChip] { QuickFilterChip.all }
+  @State private var hovered: String?
+  static func isVisible(_ display: DisplayPreferences) -> Bool {
+    display.showQuickFilters && QuickFilterChip.all.contains { !display.hiddenFilters.contains($0.label) }
+  }
 
   private func isActive(_ chip: QuickFilterChip) -> Bool {
     guard let current = SearchQueryOptions.value(chip.key, in: m.query)?.lowercased() else { return false }
@@ -411,7 +413,7 @@ struct QuickFilterBar: View {
   }
 
   private var hasAnyFilter: Bool {
-    chips.contains(where: isActive)
+    QuickFilterChip.all.contains(where: isActive)
       || SearchQueryOptions.value("in", in: m.query) != nil
       || SearchQueryOptions.value("favorites", in: m.query) == "true"
   }
@@ -420,7 +422,9 @@ struct QuickFilterBar: View {
     HStack(spacing: 6) {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 5) {
-          ForEach(chips.filter { !m.display.hiddenFilters.contains($0.label) }) { chip in
+          let visible = QuickFilterChip.all.filter { !m.display.hiddenFilters.contains($0.label) }
+          ForEach(visible) { chip in
+            if chip.id != visible.first?.id && ["app", "large"].contains(chip.id) { Divider().frame(height:14) }
             let active = isActive(chip)
             Button {
               m.toggleQuickFilter(key: chip.key, value: chip.value)
@@ -431,14 +435,14 @@ struct QuickFilterBar: View {
                 Text(chip.label)
                   .font(.system(size: 11, weight: active ? .semibold : .regular))
               }
-              .padding(.horizontal, 8)
-              .padding(.vertical, 3)
-              .background(active ? AnyShapeStyle(palette.fill) : AnyShapeStyle(palette.paper))
-              .foregroundStyle(active ? Color.white : palette.text)
-              .cornerRadius(12)
-              .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(active ? Color.clear : palette.border.opacity(0.55), lineWidth: 1))
+              .padding(.horizontal, 6).frame(height: 25)
+              .background(active ? palette.selection : (hovered == chip.id ? palette.surface : .clear), in:RoundedRectangle(cornerRadius:6))
+              .foregroundStyle(active ? Color.white : palette.muted)
+              .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { over in hovered = over ? chip.id : (hovered == chip.id ? nil : hovered) }
+            .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityLabel("Filter: \(chip.label)")
           }
         }
@@ -468,6 +472,6 @@ struct QuickFilterBar: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 5)
-    .background(palette.surface.opacity(0.85))
+    .background(palette.paper)
   }
 }

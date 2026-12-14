@@ -39,6 +39,10 @@ struct Pixels {
     check(legacy.theme == AppTheme() && legacy.fontSize == 15 && legacy.appearance == "dark", "settings from 0.3.60 keep their values and get the default theme")
     let damaged = try JSONDecoder().decode(DisplayPreferences.self, from: Data(#"{"themeAccent":"nope","themeTint":900,"fontSize":16}"#.utf8))
     check(damaged.themeAccent == AppTheme().accent && damaged.themeTint == 16 && damaged.fontSize == 16, "a damaged theme value cannot reset other settings")
+    let oldDefault = try JSONDecoder().decode(DisplayPreferences.self, from: Data(#"{"themeAccent":"5B57D9","themeAccent2":"12B5CB","themeTint":4,"themeRadius":8,"gradientOutlines":true,"fontSize":16}"#.utf8))
+    check(oldDefault.theme == AppTheme() && !oldDefault.gradientOutlines && oldDefault.fontSize == 16, "existing default becomes solid without losing text size")
+    let custom = try JSONDecoder().decode(DisplayPreferences.self, from: Data(#"{"themeAccent":"805342","themeAccent2":"12B5CB","themeTint":4,"gradientOutlines":true}"#.utf8))
+    check(custom.themeAccent == "805342" && custom.gradientOutlines, "custom colors survive the change of default")
     let suite = "fe-theme-\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
     var chosen = DisplayPreferences()
@@ -75,11 +79,38 @@ struct Pixels {
     }
     func preset(_ name: String) -> AppTheme {
       let p = AppTheme.presets.first { $0.name == name }!
-      return AppTheme(accent: p.accent, accent2: p.accent2, gradient: p.gradient)
+      return AppTheme.earlier(p)
     }
     func main(_ m: Model, _ name: String) throws -> Pixels {
       try render(RootView().environmentObject(m), size: NSSize(width: 1040, height: 620), appearance: m.display.appearance, to: output.appendingPathComponent(name + ".png"))
     }
+
+    var adjusted = DisplayPreferences()
+    adjusted.themeRadius = 11
+    check(adjusted.theme.presetName == "Custom", "adjusted corners clear the preset checkmark")
+    adjusted.apply(preset("Aurora"))
+    check(try JSONDecoder().decode(DisplayPreferences.self,from:JSONEncoder().encode(adjusted)) == adjusted, "explicit legacy preset survives relaunch")
+    for finish in AppTheme.finishes {
+      var prefs = DisplayPreferences()
+      prefs.apply(finish.theme)
+      check(try JSONDecoder().decode(DisplayPreferences.self,from:JSONEncoder().encode(prefs)) == prefs, "\(finish.name) persists")
+      for palette in [SearchPalette.light, .dark].map({ $0.themed(finish.theme) }) {
+        let marker = AppTheme.readable(finish.theme.accent,on:palette.panel)
+        check(AppTheme.contrast(marker,palette.panel) >= 4.5 && AppTheme.contrast(palette.accent,"FFFFFF") >= 4.5, "\(finish.name) contrast")
+      }
+    }
+    let sage = await model("light", AppTheme())
+    sage.display.nameColumnWidth = 480
+    let sample = paths + (1...18).map { "/Demo/Projects/Research/Notes-\($0).md" }
+    sage.testSeed(paths:sample,query:"",snapshot:"demo",selection:IndexSet(integer:0),lead:0,total:sample.count)
+    let light = try render(RootView().environmentObject(sage),size:NSSize(width:1440,height:620),appearance:"light",to:output.appendingPathComponent("mac-sage-light.png"))
+    check(count(light, "5B57D9") == 0 && count(light, "12B5CB") == 0, "no legacy indigo or cyan in default search")
+    sage.showDetail = true
+    sage.display.showIcons = false
+    sage.display.hiddenFilters = QuickFilterChip.all.map(\.label)
+    check(!QuickFilterBar.isVisible(sage.display), "no empty toolbar when every quick filter is hidden")
+    _ = try render(RootView().environmentObject(sage),size:NSSize(width:640,height:420),appearance:"light",to:output.appendingPathComponent("mac-compact.png"))
+    _ = try main(await model("dark", AppTheme()), "mac-sage-dark")
 
     let aurora = try main(await model("light", preset("Aurora")), "mac-aurora-light")
     check(count(aurora, "5B57D9") > 800, "Aurora fills the selected row")
@@ -97,7 +128,7 @@ struct Pixels {
     check(ink(preview, x: 0.02..<0.33, y: header) > 20, "header titles found where expected")
     check(ink(preview, x: 0.75..<0.995, y: header) == 0, "no column title sits above the preview pane")
 
-    let options = await model("light", preset("Aurora"))
+    let options = await model("light", AppTheme())
     _ = try render(SearchOptionsView().environmentObject(options), size: NSSize(width: 520, height: 440), appearance: "light", to: output.appendingPathComponent("mac-theme-editor.png"))
     print("theme: Mac checks passed, images in \(output.path)")
   }

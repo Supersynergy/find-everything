@@ -5,7 +5,17 @@ export const PRESETS: [string, string, string, boolean][] = [
   ['Aurora', '#5b57d9', '#12b5cb', true], ['Ocean', '#1668c7', '#14b8a6', true], ['Sunset', '#c2410c', '#db2777', true],
   ['Forest', '#047857', '#84cc16', true], ['Graphite', '#475569', '#94a3b8', true], ['Classic', '#1758b8', '#1758b8', false],
 ];
-export const DEFAULT_THEME: ThemeSettings = { themeAccent: '#5b57d9', themeAccent2: '#12b5cb', themeTint: 4, themeRadius: 8, gradientOutlines: true };
+// Quiet default: one muted accent, solid outlines. The six presets above are the 0.3.61 themes ("Earlier themes").
+export const DEFAULT_THEME: ThemeSettings = { themeAccent: '#345e50', themeAccent2: '#788e7e', themeTint: 0, themeRadius: 9, gradientOutlines: false };
+export const FINISHES: [string, string, string][] = [
+  ['Sage', '#345e50', '#788e7e'], ['Carbon', '#454847', '#838684'], ['Walnut', '#70523f', '#a78871'],
+  ['Olive', '#596039', '#90936e'], ['Merlot', '#783e4b', '#af818b'], ['Bronze', '#805e27', '#b59969'],
+];
+export const finishTheme = (accent: string, accent2: string): ThemeSettings => ({ ...DEFAULT_THEME, themeAccent: accent, themeAccent2: accent2 });
+export const earlierTheme = (accent: string, accent2: string, gradient: boolean): ThemeSettings =>
+  ({ themeAccent: accent, themeAccent2: accent2, themeTint: 4, themeRadius: 8, gradientOutlines: gradient });
+/** Settings saved by 0.3.61 or older that still hold the old default get the new one; any other choice stays. */
+export const isLegacyDefault = (t: Partial<ThemeSettings>) => t.themeAccent === '#5b57d9' && t.themeAccent2 === '#12b5cb' && t.themeTint === 4 && t.themeRadius === 8 && t.gradientOutlines === true;
 
 export const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
 const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
@@ -23,8 +33,10 @@ export function readable(color: string, against: string) {
   return toward;
 }
 
+const same = (x: ThemeSettings, y: ThemeSettings) => x.themeAccent.toLowerCase() === y.themeAccent && x.themeAccent2.toLowerCase() === y.themeAccent2
+  && x.themeTint === y.themeTint && x.themeRadius === y.themeRadius && x.gradientOutlines === y.gradientOutlines;
 export function presetName(t: ThemeSettings) {
-  return PRESETS.find(([, a, b, g]) => a === t.themeAccent.toLowerCase() && b === t.themeAccent2.toLowerCase() && g === t.gradientOutlines)?.[0] ?? 'Custom';
+  return FINISHES.find(([, a, b]) => same(t, finishTheme(a, b)))?.[0] ?? PRESETS.find(([, a, b, g]) => same(t, earlierTheme(a, b, g)))?.[0] ?? 'Custom';
 }
 
 export function themeVariables(t: ThemeSettings): Record<string, string> {
@@ -35,7 +47,7 @@ export function themeVariables(t: ThemeSettings): Record<string, string> {
   return {
     '--glow': accent, '--accent2': accent2,
     '--accent': fill, '--accent-end': t.gradientOutlines ? readable(accent2, '#ffffff') : fill,
-    '--accent-on-light': readable(accent, '#f1f5f9'), '--accent-on-dark': readable(accent, '#1c2736'),
+    '--accent-on-light': readable(accent, '#f5f6f4'), '--accent-on-dark': readable(accent, '#262927'),
     '--tint': clamp(t.themeTint, 0, 16, DEFAULT_THEME.themeTint) + '%',
     '--radius': clamp(t.themeRadius, 0, 14, DEFAULT_THEME.themeRadius) + 'px',
   };

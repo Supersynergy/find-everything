@@ -4,18 +4,30 @@ import AppKit
 /// Color theme. Same presets and rules as linux-app/ui/theme.ts: any picked color stays readable,
 /// because filled surfaces and text colors are derived from it instead of used raw.
 struct AppTheme: Equatable {
-  var accent = "5B57D9"
-  var accent2 = "12B5CB"
-  var tint = 4.0
-  var radius = 8.0
-  var gradient = true
+  var accent = "345E50"
+  var accent2 = "788E7E"
+  var tint = 0.0
+  var radius = 9.0
+  var gradient = false
+
+  static let finishes: [(name: String, theme: AppTheme)] = [
+    ("Sage", AppTheme()),
+    ("Carbon", AppTheme(accent: "454847", accent2: "838684")),
+    ("Walnut", AppTheme(accent: "70523F", accent2: "A78871")),
+    ("Olive", AppTheme(accent: "596039", accent2: "90936E")),
+    ("Merlot", AppTheme(accent: "783E4B", accent2: "AF818B")),
+    ("Bronze", AppTheme(accent: "805E27", accent2: "B59969")),
+  ]
 
   static let presets: [(name: String, accent: String, accent2: String, gradient: Bool)] = [
     ("Aurora", "5B57D9", "12B5CB", true), ("Ocean", "1668C7", "14B8A6", true), ("Sunset", "C2410C", "DB2777", true),
     ("Forest", "047857", "84CC16", true), ("Graphite", "475569", "94A3B8", true), ("Classic", "1758B8", "1758B8", false),
   ]
+  static func earlier(_ preset: (name: String, accent: String, accent2: String, gradient: Bool)) -> AppTheme {
+    AppTheme(accent:preset.accent, accent2:preset.accent2, tint:4, radius:8, gradient:preset.gradient)
+  }
   var presetName: String {
-    Self.presets.first { $0.accent == accent && $0.accent2 == accent2 && $0.gradient == gradient }?.name ?? "Custom"
+    Self.finishes.first { $0.theme == self }?.name ?? Self.presets.first { Self.earlier($0) == self }?.name ?? "Custom"
   }
 
   /// Palettes are built far from the model; `Model.display` keeps this current.
@@ -56,7 +68,6 @@ struct AppTheme: Equatable {
 }
 
 /// A rounded outline: the theme gradient, or one solid color when gradients are off.
-/// The line width never changes, so switching it cannot move the layout.
 struct ThemedOutline: ViewModifier {
   let palette: SearchPalette
   var radius: Double? = nil
@@ -67,8 +78,8 @@ struct ThemedOutline: ViewModifier {
     return content
       .clipShape(shape)
       .overlay(shape.strokeBorder(palette.theme.gradient ? AnyShapeStyle(palette.edge)
-        : AnyShapeStyle(solid ?? (focused ? palette.selection : palette.border)), lineWidth: 1.5))
-      .shadow(color: focused && palette.theme.gradient ? palette.glow.opacity(0.35) : .clear, radius: 4)
+        : AnyShapeStyle(solid ?? (focused ? palette.accentText : palette.border)), lineWidth: focused ? 1.5 : 1)
+        .allowsHitTesting(false))
   }
 }
 extension View {
