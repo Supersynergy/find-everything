@@ -442,8 +442,8 @@ export async function contentCandidates(index:string,pq:ParsedQuery,opts:EngineO
           const note=limited?`Content matches limited to ${UNION_LIMIT}; narrow the search.`:
             finished?'Includes locally indexed document text.':
               'Content index is incomplete or older; only verified cached text is included.';
-          // While the own index is still being built, Spotlight fills the gaps on macOS.
-          if(!finished&&!limited&&process.platform==='darwin'){
+          // While the own index is still being built, Spotlight fills the gaps on macOS (not merely after newer live changes).
+          if(getMeta(db,'complete')!=='1'&&!limited&&process.platform==='darwin'){
             const extra=await spotlight(index,pq,opts,groups);
             const merged=[...new Set([...paths,...extra.paths])].slice(0,UNION_LIMIT);
             if(merged.length>paths.length)return {paths:merged,note:'Content index is still being prepared; Spotlight results are included.'};
@@ -517,7 +517,7 @@ export async function searchContents(index:string,pq:ContentQuery,limit=300,offs
     if(pq.sort&&pq.sort!=='relevance')matches.sort((a,b)=>compareSearchProperties(a,b,pq.sort));
     else if(pq.smart||pq.sort==='relevance')matches.sort((a,b)=>relevanceScore(a.path,pq)-relevanceScore(b.path,pq)||a.rank-b.rank||compareSearchProperties(a,b,'name'));
     const selected=matches.slice(offset,offset+limit),traversed=getMeta(db,'complete')==='1';
-    const bodyOf=db.query('SELECT substr(body,1,400000) AS body FROM bodies WHERE rowid=?');
+    const bodyOf=db.query('SELECT substr(body,1,100000) AS body FROM bodies WHERE rowid=?');
     for(const row of selected as (MatchRow&{bodyId?:number})[])if(!row.text&&row.bodyId!==undefined){const b=(bodyOf.get(row.bodyId) as {body:string}|null)?.body;if(b)row.text=excerpt(b,text);}
     if(stampOf(index)!==source.stamp)return empty('Path snapshot changed during document search. '+REMEDY);
     const warnings=[...(live?['Document text predates the latest file changes; changed documents are re-read on the next refresh.']:[]),'Cached document text only; refresh contents after edits. OCR is opt-in with fe content index --ocr. Hidden, binary, unsupported and oversized files are excluded. OCR and extracted text may contain errors; cached text is not exhaustive proof of current filesystem contents.'];
