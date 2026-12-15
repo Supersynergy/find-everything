@@ -6,6 +6,11 @@ enum SearchRecovery {
   static func needsPreparation(_ message:String) -> Bool {
     message.contains("fe prepare --index") || message.range(of:#"^Search exceeded \d+ seconds"#,options:.regularExpression) != nil
   }
+  /// Prepare automatically at most once per scope until a search there succeeds again: a slow query on an already
+  /// prepared scope must show its error instead of preparing and searching in a loop.
+  static func shouldPrepare(_ message:String,scope:String,preparedAutomatically:Set<String>) -> Bool {
+    needsPreparation(message) && !preparedAutomatically.contains(scope)
+  }
 }
 
 enum SearchQueryOptions {

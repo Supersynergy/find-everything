@@ -76,3 +76,25 @@ test('an unprepared scope resumes its preparation instead of showing a command t
     if (hadWindow) g.window = oldWindow; else delete g.window;
   }
 });
+
+test('a slow search on a prepared scope shows its error instead of preparing in a loop', async () => {
+  const model = new Model();
+  const saved = { api: backend.api, feJson: backend.feJson };
+  const g = globalThis as unknown as { window?: unknown };
+  const hadWindow = 'window' in g, oldWindow = g.window;
+  g.window = { setTimeout, clearTimeout, setInterval, clearInterval };
+  let prepares = 0, searches = 0;
+  backend.api = (async () => { searches++; throw new Error('Search exceeded 12 seconds'); }) as typeof backend.api;
+  backend.feJson = (async (args: string[]) => { if (args[0] === 'prepare') { prepares++; return { ready: true, reused: true }; } return []; }) as typeof backend.feJson;
+  try {
+    await (model as unknown as { runSearch(generation: number, preserve: boolean): Promise<void> }).runSearch(0, false);
+    for (let i = 0; i < 500 && !model.error; i++) await Bun.sleep(2);
+    expect(model.error).toBe('Search exceeded 12 seconds');
+    expect(prepares).toBe(1);
+    expect(searches).toBe(2);
+    clearTimeout((model as unknown as { toastTimer: ReturnType<typeof setTimeout> }).toastTimer);
+  } finally {
+    Object.assign(backend, saved);
+    if (hadWindow) g.window = oldWindow; else delete g.window;
+  }
+});

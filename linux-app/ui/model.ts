@@ -308,15 +308,16 @@ export class Model {
         if (generation !== this.generation) return;
       }
       this.publish(reply, offset, started, false, preserve || this.provisional);
+      this.preparedAutomatically.delete(this.scope);
       await this.hydrate(offset, generation);
     } catch (e) {
       if (generation !== this.generation) return;
       if (preserve) this.liveNote = 'Background refresh failed: ' + message(e);
-      else if (Q.needsPreparation(message(e)) && !this.indexing) {
+      else if (Q.needsPreparation(message(e)) && !this.indexing && !this.preparedAutomatically.has(this.scope)) {
         // Finish the interrupted preparation instead of telling the user to run a command; it resumes where it
         // stopped, shows its progress, and searches again when done.
         this.pages.clear(); this.total = 0; this.searching = false;
-        void this.prepare();
+        void this.prepare(false, true);
         return;
       }
       else { this.error = message(e); this.pages.clear(); this.total = 0; }
@@ -611,14 +612,18 @@ export class Model {
       return 'Search index ready';
     }, true);
   }
-  prepare(properties = false) {
+  /** Scopes whose fast lookup was finished automatically after a failed search; cleared when a search there succeeds.
+   *  A slow query on an already prepared scope then shows its error instead of preparing and searching in a loop. */
+  private preparedAutomatically = new Set<string>();
+  prepare(properties = false, automatic = false) {
+    const scope = this.scope;
     return this.job(properties ? 'Caching file size and date…' : 'Preparing fast lookup from saved paths…', scopeLabel(this.scope), async () => {
       let inspected = 0;
       for (let i = 0; i < 100 && !this.cancelled; i++) {
         const r = await backend.feJson([properties ? 'properties' : 'prepare', '--index', this.scope, '--seconds', '20', '--max-files', '10000', '--json'], 'index');
         inspected += r.inspected ?? 0;
         if (properties) { this.indexingStatus = `Caching file size and date · ${inspected} checked…`; this.emit(); }
-        if (properties ? r.pending === 0 : r.ready === true) return 'Search index ready';
+        if (properties ? r.pending === 0 : r.ready === true) { if (automatic && !properties) this.preparedAutomatically.add(scope); return 'Search index ready'; }
       }
       return 'Progress saved; continue in settings';
     });

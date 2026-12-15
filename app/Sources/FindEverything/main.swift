@@ -306,6 +306,8 @@ final class Model: ObservableObject {
   @Published var searching = false
   @Published var indexing = false
   @Published var indexingStatus = "Building index…"
+  /// Scopes whose fast lookup was finished automatically after a failed search; cleared when a search there succeeds.
+  private var preparedAutomatically=Set<String>()
   @Published var indexProgress: IndexingProgress?
   @Published var indexingTarget = ""
   @Published private var requestedIndexPause: Bool?
@@ -811,13 +813,14 @@ final class Model: ObservableObject {
         preservedPreviewSelection=outcome.retainedSelection
         if publishedPreview {searchNote += " Exact count ready after \(Int(-t0.timeIntervalSinceNow*1000))ms."}
         recordInteraction("task_success", trigger: "query")
+        preparedAutomatically.remove(scope.rawValue)
       } catch {
         guard !Task.isCancelled, generation == searchGeneration else { return }
         pendingEnd=false;pendingEndAction=nil
-        if !preserveSelection, !indexing, SearchRecovery.needsPreparation(error.localizedDescription) {
+        if !preserveSelection, !indexing, SearchRecovery.shouldPrepare(error.localizedDescription,scope:scope.rawValue,preparedAutomatically:preparedAutomatically) {
           // Finish the interrupted preparation instead of telling the user to run a command; it resumes where it
           // stopped, shows its progress, and searches again when done.
-          prepareLookup()
+          prepareLookup(automatic:true)
         }
         else if publishedPreview {searchNote += " Exact count unavailable: \(error.localizedDescription)"}
         else if preserveSelection {liveNote="Background refresh failed: \(error.localizedDescription)"}
@@ -983,7 +986,7 @@ final class Model: ObservableObject {
     query=SearchQueryOptions.setting(key,value,in:query);onQueryChange(query)
   }
 
-  func prepareLookup(properties:Bool = false) {
+  func prepareLookup(properties:Bool = false,automatic:Bool = false) {
     guard !indexing else {return}
     indexing=true;errorMessage=nil
     let index=scope.rawValue
@@ -1002,6 +1005,7 @@ final class Model: ObservableObject {
           else {finished = reply?["ready"] as? Bool == true}
           if finished {break}
         }
+        if automatic && finished && !properties {preparedAutomatically.insert(index)}
         if !Task.isCancelled {showToast(finished ? "Search index ready" : "Progress saved; continue in settings")}
       } catch {if !Task.isCancelled {errorMessage=error.localizedDescription}}
       indexing=false;indexingStatus="Building index…"
