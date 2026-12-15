@@ -2,6 +2,8 @@ import Foundation
 let name="fe-design-test-\(UUID().uuidString)"
 precondition(SearchRecovery.needsPreparation("Complete search exceeded 10 seconds; run fe prepare --index home"))
 precondition(SearchRecovery.needsPreparation("Search exceeded 12 seconds"))
+precondition(ContentPreparation.arguments(index:"documents",ocr:false).suffix(2)==["--kinds","documents"])
+precondition(ContentPreparation.arguments(index:"my-project",ocr:true).contains("all") && ContentPreparation.arguments(index:"my-project",ocr:true).contains("--ocr"))
 precondition(!SearchRecovery.needsPreparation("Home has no saved index. Choose an indexed scope or create this index explicitly."))
 precondition(!SearchRecovery.needsPreparation("Index changed during search; restart pagination"))
 precondition(SearchRecovery.shouldPrepare("Search exceeded 12 seconds",scope:"home",preparedAutomatically:["documents"]))

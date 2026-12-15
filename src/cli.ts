@@ -28,7 +28,7 @@ import {combineIndexes} from './combine';
 import {changeFavorites} from './file-filters';
 import {updateLearning} from './search-learning';
 import {learningContext} from './search-ranking';
-import {indexContents,contentStatus,clearContents} from './content-search';
+import {indexContents,contentStatus,clearContents,contentPath,type ContentKinds} from './content-search';
 import {indexMeaning,meaningStatus,clearMeaning} from './instantfind';
 import {setupInstantRuntime,instantRuntimeStatus,instantEncoder} from './instantfind-worker';
 import { startIndexJob, type IndexJob } from './index-progress';
@@ -47,7 +47,7 @@ interface Flags {
   scope?: string; paths: string[]; name?: string; preset?: string; opts: EngineOpts;
   limit: number; json: boolean; nul: boolean; tui: boolean; fresh: boolean; progress: boolean;
   replace: boolean; names: boolean; port: number; interval: number; help: boolean; version: boolean; noExclude: boolean;
-  model?:string;python?:string;ocr?:boolean;ocrPages?:number;literal?:boolean;
+  model?:string;python?:string;ocr?:boolean;ocrPages?:number;kinds?:ContentKinds;literal?:boolean;
   socket?: string; snapshot: boolean; maxFiles: number; seconds: number; kind: string; idleSeconds: number; offset: number; parentBound: boolean; query: string; live?: boolean; liveIndexes: string[]; rows:number;sources:string[];under:string[];
 }
 function numeric(value: string, name: string, min: number, max: number): number {
@@ -87,6 +87,7 @@ function parseFlags(argv: string[]): { pos: string[]; flags: Flags } {
       case "--literal": flags.literal=true;break;
       case '--ocr': flags.ocr=true;break;
       case '--ocr-pages': flags.ocrPages=numeric(value(),a,1,100);if(!Number.isInteger(flags.ocrPages))throw new Error('OCR page limit must be an integer');break;
+      case '--kinds': {const v=value();if(v!=='all'&&v!=='documents')throw new Error('--kinds is documents (PDF and Office) or all (also text and source files)');flags.kinds=v;break;}
       case "--model": flags.model=value();break;
       case "--python": flags.python=value();break;
       case "--progress-json": flags.progress = true; break;
@@ -193,7 +194,8 @@ Examples:
   fe search 'meaning:"recover a failed release" ext:md' --index NAME
 
 Path indexes store names and paths; fe content index explicitly prepares local document full-text search.
-  fe content index|status|clear --index NAME [--ocr --ocr-pages 32] [--max-files 500 --seconds 60] [--json]
+  fe content index|refresh|status|clear --index NAME [--kinds documents|all] [--ocr --ocr-pages 32] [--max-files 500 --seconds 60] [--json]
+                                 refresh re-reads only changed and new documents; catch-up runs it for prepared indexes
   fe compact [status] --index NAME --rows 1000000 --seconds 30   resume saved-change merge
   fe journal [merge] --index NAME                           inspect counts or request a live merge
   fe retries [import FD-DIAGNOSTICS] --index NAME            inspect or seed directory recovery
@@ -392,7 +394,11 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
         if(!m)throw new Error('Usage: fe catch-up [auto|2d|12h|90m] --index NAME');
         windowSeconds=Number(m[1])*({m:60,h:3600,d:86400} as Record<string,number>)[m[2]];
       }
-      console.log(JSON.stringify(await catchUpRecent(scope,windowSeconds,flags.under)));return;
+      const caught=await catchUpRecent(scope,windowSeconds,flags.under);
+      // Prepared document text follows the same changes: only changed and new documents are re-read, bounded to 20 s.
+      let contents:unknown;
+      if(fs.existsSync(contentPath(scope)))try{contents=await indexContents(scope,500,20,undefined,{refresh:true});}catch(e){contents={error:e instanceof Error?e.message:String(e)};}
+      console.log(JSON.stringify(contents===undefined?caught:{...caught,contents}));return;
     }
     case 'extend':{
       const {scope}=selection(flags),targets=[...flags.under,...flags.paths,...rest];
@@ -438,8 +444,8 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
     case 'content': {
       const {scope}=selection(flags);
       const action=rest[0]??'status';
-      if(rest.length>1||!['index','status','clear'].includes(action))throw new Error('Use fe content index|status|clear --index NAME');
-      const result=action==='index'?await indexContents(scope,flags.maxFiles,flags.seconds,undefined,{ocr:flags.ocr,maxPages:flags.ocrPages}):action==='clear'?await clearContents(scope):contentStatus(scope);
+      if(rest.length>1||!['index','refresh','status','clear'].includes(action))throw new Error('Use fe content index|refresh|status|clear --index NAME');
+      const result=action==='index'||action==='refresh'?await indexContents(scope,flags.maxFiles,flags.seconds,undefined,{ocr:flags.ocr,maxPages:flags.ocrPages,kinds:flags.kinds,refresh:action==='refresh'}):action==='clear'?await clearContents(scope):contentStatus(scope);
       console.log(JSON.stringify(result));return;
     }
     case "query-help": return void console.log(flags.json ? JSON.stringify(QUERY_HELP) : QUERY_HELP.examples.join("\n") + "\n\n" + QUERY_HELP.notes);

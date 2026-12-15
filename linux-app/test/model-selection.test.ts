@@ -98,3 +98,10 @@ test('a slow search on a prepared scope shows its error instead of preparing in 
     if (hadWindow) g.window = oldWindow; else delete g.window;
   }
 });
+
+test('broad scopes prepare document text from PDFs and Office files, own folders from every text file', async () => {
+  const { contentIndexArgs } = await import('../ui/model');
+  expect(contentIndexArgs('home', false).slice(-2)).toEqual(['--kinds', 'documents']);
+  expect(contentIndexArgs('everything', false)).toContain('documents');
+  expect(contentIndexArgs('my-project', true)).toEqual(expect.arrayContaining(['--kinds', 'all', '--ocr']));
+});

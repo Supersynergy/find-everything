@@ -1,6 +1,16 @@
 import Foundation
 import SwiftUI
 
+enum ContentPreparation {
+  /// Broad built-in scopes hold whole projects; their document text means PDFs and Office files, not every source file.
+  static let documentScopes:Set<String>=["home","downloads","documents","applications","all","everything"]
+  static func arguments(index:String,ocr:Bool) -> [String] {
+    ["content","index","--index",index,"--max-files","500","--seconds","30","--json"]
+      + (documentScopes.contains(index) ? ["--kinds","documents"] : ["--kinds","all"])
+      + (ocr ? ["--ocr","--ocr-pages","32"] : [])
+  }
+}
+
 enum SearchRecovery {
   /// The scope has a saved path list but its fast lookup is missing or unfinished (e.g. preparation was interrupted).
   static func needsPreparation(_ message:String) -> Bool {

@@ -39,6 +39,11 @@ test('CLI explicitly prepares, searches and clears document contents',()=>fixtur
   assert.deepEqual(found.paths,[file]);assert.equal(found.content,true);assert.equal(found.coverage.matched,1);
   assert.match(found.snippets[0].text,/obsidian telescope/);
   assert.equal(run('content','status','--index','documents').indexed,1);
+  const refreshed=run('content','refresh','--index','documents');assert.equal(refreshed.refreshed,true);assert.equal(refreshed.processed,0);assert.equal(refreshed.indexed,1);
+  // documents-only drops plain text files; the choice is remembered by later refreshes.
+  assert.equal(run('content','index','--index','documents','--kinds','documents').indexed,0);
+  assert.equal(run('content','refresh','--index','documents').indexed,0);
+  assert.throws(()=>run('content','index','--index','documents','--kinds','pictures'),/kinds/);
   assert.equal(run('content','clear','--index','documents').cleared,true);
   assert.deepEqual(run('search','content:telescope','--index','documents','--snapshot').paths,[]);
 }));

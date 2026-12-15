@@ -161,3 +161,75 @@ test('macOS document extraction searches RTF body text through local textutil',(
   const result=evaluate(root,`await c.indexContents('documents',100,5);const r=await c.searchContents('documents',{...e.parseQuery(''),content:'magnetar'},20,0);console.log(JSON.stringify(r));`);
   assert.deepEqual(result.paths,[file]);
 }));
+
+const delta=path.resolve('src/delta.ts');
+const withDelta=(code:string)=>`const d=await import(${JSON.stringify(delta)});${code}`;
+
+test('documents-only preparation skips text and unreadable formats before reading or caching them',()=>fixture((root,cache)=>{
+  const note=path.join(root,'notes.md'),image=path.join(root,'scan.png');
+  fs.writeFileSync(note,'nebula notes');fs.writeFileSync(image,Buffer.from([0x89,0x50,0x4e,0x47]));snapshot(cache,[note,image]);
+  const result=evaluate(root,`const docs=await c.indexContents('documents',100,5,undefined,{kinds:'documents'});const all=await c.indexContents('documents',100,5,undefined,{kinds:'all'});
+    const hit=await c.searchContents('documents',{...e.parseQuery(''),content:'nebula'},20,0);const narrowed=await c.indexContents('documents',100,5,undefined,{kinds:'documents'});
+    const gone=await c.searchContents('documents',{...e.parseQuery(''),content:'nebula'},20,0);console.log(JSON.stringify({docs,all,hit,narrowed,gone}));`);
+  assert.equal(result.docs.indexed,0);assert.equal(result.docs.skipped,0);assert.equal(result.docs.pending,0);
+  // The image is never a cache row, so it cannot keep coverage incomplete.
+  assert.equal(result.all.indexed,1);assert.equal(result.all.skipped,0);assert.equal(result.all.complete,true);
+  assert.deepEqual(result.hit.paths,[note]);
+  assert.equal(result.narrowed.indexed,0);assert.deepEqual(result.gone.paths,[]);
+}));
+
+test('a word inside a longer word is found after whole-word hits, with an excerpt',()=>fixture((root,cache)=>{
+  const compound=path.join(root,'a.txt'),word=path.join(root,'b.txt');
+  fs.writeFileSync(compound,'Die Rechnungsnummer lautet 4711.');fs.writeFileSync(word,'Bitte die rechnung prüfen.');snapshot(cache,[compound,word]);
+  const result=evaluate(root,`await c.indexContents('documents',100,5);const r=await c.searchContents('documents',{...e.parseQuery(''),content:'rechnung'},20,0);
+    const union=await c.contentCandidates('documents',e.parseQuery('rechnung'),{});const short=await c.searchContents('documents',{...e.parseQuery(''),content:'nu'},20,0);console.log(JSON.stringify({r,union,short}));`);
+  assert.deepEqual(result.r.paths,[word,compound]);assert.equal(result.r.coverage.matched,2);
+  assert.match(result.r.snippets[1].text,/Rechnungsnummer/);
+  assert.deepEqual(result.union.paths,[word,compound]);
+  // Two letters are below the substring index; only whole words could match.
+  assert.deepEqual(result.short.paths,[]);
+}));
+
+test('live changes keep cached text searchable and a refresh re-reads only changed and new documents',()=>fixture((root,cache)=>{
+  const a=path.join(root,'a.txt'),b=path.join(root,'b.txt'),added=path.join(root,'c.txt');
+  fs.writeFileSync(a,'alpha comet');fs.writeFileSync(b,'beta comet');snapshot(cache,[a,b]);
+  const result=evaluate(root,withDelta(`await c.indexContents('documents',100,5);
+    require('fs').writeFileSync(${JSON.stringify(a)},'alpha meteor, now longer');require('fs').writeFileSync(${JSON.stringify(added)},'gamma meteor');
+    const live=d.openLive();live.query('INSERT OR REPLACE INTO scopes(name,stamp,revision) VALUES (?,?,?)').run('documents',d.baseStamp('documents'),2);
+    live.query('INSERT INTO changes(scope,path,present,tree,revision) VALUES (?,?,1,0,2)').run('documents',${JSON.stringify(added)});live.close();
+    const stale=await c.searchContents('documents',{...e.parseQuery(''),content:'comet'},20,0);
+    const refresh=await c.indexContents('documents',100,5,undefined,{refresh:true});
+    const fresh=await c.searchContents('documents',{...e.parseQuery('sort:name'),content:'meteor'},20,0);
+    console.log(JSON.stringify({stale,refresh,fresh}));`));
+  // b is unchanged and still found; a changed, so its old text is not reported.
+  assert.deepEqual(result.stale.paths,[b]);assert.match(result.stale.warnings.join(' '),/predates the latest file changes/);
+  assert.equal(result.refresh.refreshed,true);assert.equal(result.refresh.processed,2);assert.equal(result.refresh.pending,0);assert.equal(result.refresh.complete,true);
+  assert.deepEqual(result.fresh.paths,[a,added]);assert.equal(result.fresh.coverage.cachedSnapshotComplete,true);
+}));
+
+test('parallel extraction keeps the file bound per run and finds every document',()=>fixture((root,cache)=>{
+  const files=['a','b','c','d','e','f'].map(n=>{const p=path.join(root,n+'.txt');fs.writeFileSync(p,'parallel quasar '+n);return p;});snapshot(cache,files);
+  const result=evaluate(root,`const rounds=[];for(let i=0;i<5;i++){const r=await c.indexContents('documents',2,5,undefined,{concurrency:3});rounds.push(r);if(!r.pending)break;}
+    const r=await c.searchContents('documents',{...e.parseQuery('sort:name'),content:'quasar'},20,0);console.log(JSON.stringify({rounds,r}));`);
+  assert.ok(result.rounds.every((r:{processed:number})=>r.processed<=2));assert.equal(result.rounds.at(-1).pending,0);
+  assert.deepEqual(result.r.paths,files);
+}));
+
+test('a cache from an older version gains the substring index on its next run',()=>fixture((root,cache)=>{
+  const file=path.join(root,'a.txt');fs.writeFileSync(file,'Steuererklärung 2025');snapshot(cache,[file]);
+  const result=evaluate(root,`await c.indexContents('documents',100,5);const {Database}=require('bun:sqlite');const db=new Database(c.contentPath('documents'));
+    db.exec("DELETE FROM doc_ids; DELETE FROM grams; DELETE FROM meta WHERE key IN ('docIds','grams')");db.close();
+    const before=await c.searchContents('documents',{...e.parseQuery(''),content:'erklärung'},20,0);await c.indexContents('documents',100,5);
+    const after=await c.searchContents('documents',{...e.parseQuery(''),content:'erklärung'},20,0);console.log(JSON.stringify({before,after}));`);
+  assert.deepEqual(result.before.paths,[]);assert.deepEqual(result.after.paths,[file]);
+}));
+
+test('a PDF without a text layer is recorded once and not read again until it changes',()=>fixture((root,cache)=>{
+  const scan=path.join(root,'certificate.pdf'),calls=path.join(root,'calls'),helper=path.join(root,'probe');
+  fs.writeFileSync(scan,pdf('image only'));fs.writeFileSync(helper,`#!/bin/sh\necho call >> ${JSON.stringify(calls)}\nexit 2\n`,{mode:0o700});snapshot(cache,[scan]);
+  const output=execFileSync(process.execPath,['-e',`const c=await import(${JSON.stringify(source)});const a=await c.indexContents('documents',100,5);const b=await c.indexContents('documents',100,5);console.log(JSON.stringify({a,b}));`],{
+    env:{...process.env,FE_DATA_DIR:cache,FE_CONFIG_DIR:path.join(root,'config'),FE_CONTENT_HELPER:helper},encoding:'utf8',timeout:15000});
+  const result=JSON.parse(output);
+  assert.equal(result.a.skipped,1);assert.equal(result.b.reused,1);assert.equal(result.b.processed,0);
+  assert.equal(fs.readFileSync(calls,'utf8').trim().split('\n').length,1);
+}));

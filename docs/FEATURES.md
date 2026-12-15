@@ -2,7 +2,7 @@
 
 Capability guide for the **0.3.1 preview source**, reviewed **12 November 2026**. This is a source-backed inventory with regression checks, not a benchmark or a claim that optional sound models and runtimes are bundled.
 
-**The core:** search saved **filenames, paths and prepared properties**, then act on selected files. Version 0.3.0 adds explicitly prepared **document full-text search** with `content:`. No OCR or semantic document search is provided.
+**The core:** search saved **filenames, paths and prepared properties**, then act on selected files. Explicitly prepared **document full-text search** works with `content:`, including words inside longer words and optional local OCR (`--ocr`).
 
 [Back to the README](../README.md) · [Presentation research](release/README-RESEARCH.md)
 
@@ -161,18 +161,22 @@ Structured replies expose `normalizedQuery`, match counts, `nextOffset`, `snapsh
 
 Sources: [CLI commands](../src/cli.ts), [service and MCP tools](../src/services.ts#L233-L239), [Raycast interface](../src/search-files.tsx), [media export helper](../scripts/export-media.ts), [bundle contents](../app/bundle-app.sh).
 
-## Document text in 0.3.0
+## Document text
 
 ```sh
-fe content index --index work --max-files 500 --seconds 30 --json
+fe content index --index work --kinds all --max-files 500 --seconds 30 --json   # documents: PDFs and Office only
+fe content refresh --index work --json                                         # only changed and new documents
 fe search 'content:"quarterly revenue" ext:pdf sort:name' --index work --json
 fe content status --index work --json
 fe content clear --index work --json
 ```
 
 - Native preparation: **Settings → Indexes → Index document contents**. The same query reaches CLI, local API/MCP and Raycast through the shared backend; these surfaces do not all expose preparation buttons.
-- Preparation consumes only paths in the selected saved snapshot and its live overlay. No recursive folder walk or query-time source-document read is performed. Re-run indexing after document edits.
-- UTF-8 text/code, extractable PDFs (bundled PDFKit helper; optional `pdftotext` + `pdfinfo` fallback for unbundled CLI, skipped if the page count cannot be verified), and macOS Office/RTF (`textutil`) are supported. No OCR, password guessing, image semantics or arbitrary binary decoding.
+- Preparation consumes only paths in the selected saved snapshot and its live overlay. No recursive folder walk or query-time source-document read is performed. Formats that cannot be read are skipped from the path alone. Several documents are read in parallel.
+- `--kinds documents` (default of the apps for Home, Documents, Downloads and All) reads PDFs and Office files; `--kinds all` also reads text and source files. The choice is remembered.
+- After edits, `fe content refresh` re-reads only changed and new documents; Smart Catch-Up runs it automatically. Between refreshes, unchanged documents stay searchable and changed ones are left out. A rebuilt path index needs one bounded pass (also started by catch-up).
+- `content:rechnung` also finds `Rechnungsnummer` (substring index, 3+ characters); whole-word hits are listed first. Substring matching ignores case but not accents.
+- UTF-8 text/code, extractable PDFs (bundled PDFKit helper; optional `pdftotext` + `pdfinfo` fallback for unbundled CLI, skipped if the page count cannot be verified), and Office/RTF (macOS `textutil`, Linux converters) are supported. OCR of scanned PDFs and images is opt-in (`--ocr`; Vision on macOS, tesseract on Linux). No password guessing, image semantics or arbitrary binary decoding.
 - Text/source extraction is limited to 2 MiB. PDF/Office source files are limited to 32 MiB; PDFs to 1,000 pages. Hidden paths, symlinks, unsupported encodings/formats and extraction failures are skipped and reported as incomplete coverage.
 - Cached text is stored locally with owner-only permissions, **not encryption**. Clearing this cache does not remove original files. SQLite storage and query candidate sets are bounded; warnings disclose incomplete indexing or limited results. Search replies keep `complete:false` because cached text cannot prove current filesystem completeness; `coverage.cachedSnapshotComplete` separately describes the prepared cache.
 - Filename/path/extension/exclusion/favourite/size/date filters and global sort precede pagination. Mixing document text with audio similarity or media-property predicates is rejected explicitly rather than silently ignoring a condition.
@@ -181,4 +185,4 @@ Sources: [content index and query implementation](../src/content-search.ts), [PD
 
 ## What not to claim
 
-No OCR; no automatic document-content scanning; no semantic PDF or image search; no general-purpose AI understanding; no automatic access to every file; no bundled ready-to-use audio model; no feature parity across native app/Raycast/CLI; no measured “fastest on macOS” or SSD-lifetime claim; no trusted/notarized release or completed accessibility audit without the corresponding evidence.
+No automatic document-content scanning without an explicit first preparation; no semantic PDF or image search; no general-purpose AI understanding; no automatic access to every file; no bundled ready-to-use audio model; no feature parity across native app/Raycast/CLI; no measured “fastest on macOS” or SSD-lifetime claim; no trusted/notarized release or completed accessibility audit without the corresponding evidence.

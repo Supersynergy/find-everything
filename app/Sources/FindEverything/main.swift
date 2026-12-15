@@ -1136,7 +1136,7 @@ final class Model: ObservableObject {
         var pending = 0
         for _ in 0..<(clear ? 1 : 10) {
           guard !Task.isCancelled else { return }
-          let args = clear ? ["content", "clear", "--index", index, "--json"] : ["content", "index", "--index", index, "--max-files", "500", "--seconds", "30", "--json"] + (ocr ? ["--ocr", "--ocr-pages", "32"] : [])
+          let args = clear ? ["content", "clear", "--index", index, "--json"] : ContentPreparation.arguments(index: index, ocr: ocr)
           let out = try await runTool(args)
           guard !Task.isCancelled else { return }
           guard let reply = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any] else {

@@ -20,6 +20,11 @@ const DEFAULT_DISPLAY: Display = { ...DEFAULT_THEME, themeVersion: 2, hiddenFilt
 const DEFAULT_VIEW: Q.ViewOptions = { includeFileContents: false, hideSystem: false, hideGenerated: false, hideHidden: false, hideNoise: false, refreshSeconds: 5, autoplayPreview: false, cacheMiB: 32, keyboardHints: true };
 export const SYSTEM_SCOPES = ['all', 'home', 'downloads', 'documents', 'applications'];
 const BUILTIN = [...SYSTEM_SCOPES, 'custom'];
+/** Broad built-in scopes hold whole projects; their document text means PDFs and Office files, not every source file. */
+export function contentIndexArgs(scope: string, ocr: boolean): string[] {
+  const kinds = SYSTEM_SCOPES.includes(scope) || scope === 'everything' ? 'documents' : 'all';
+  return ['content', 'index', '--index', scope, '--max-files', '500', '--seconds', '30', '--json', '--kinds', kinds, ...(ocr ? ['--ocr', '--ocr-pages', '32'] : [])];
+}
 export const scopeLabel = (s: string) => s === 'all' ? 'All (/)' : BUILTIN.includes(s) ? s[0].toUpperCase() + s.slice(1) : s;
 export const baseName = (p: string) => p.replace(/\/+$/, '').split('/').pop() || p;
 export const dirName = (p: string) => p.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/';
@@ -644,7 +649,7 @@ export class Model {
       let pending = 0;
       for (let i = 0; i < (mode === 'clear' ? 1 : 10) && !this.cancelled; i++) {
         const r = await backend.feJson(mode === 'clear' ? ['content', 'clear', '--index', this.scope, '--json']
-          : ['content', 'index', '--index', this.scope, '--max-files', '500', '--seconds', '30', '--json', ...(mode === 'ocr' ? ['--ocr', '--ocr-pages', '32'] : [])], 'index');
+          : contentIndexArgs(this.scope, mode === 'ocr'), 'index');
         pending = r.pending ?? 0;
         this.indexingStatus = `${r.indexed ?? 0} documents indexed · ${r.skipped ?? 0} skipped · Stop keeps saved progress`; this.emit();
         if (!pending) break;

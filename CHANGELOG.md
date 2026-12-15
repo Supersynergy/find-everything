@@ -1,3 +1,13 @@
+## 0.3.63
+
+- Document text search scales to large indexes: files whose format cannot be read are skipped from their path alone, without a disk access or cache entry, so preparing Home or Documents no longer touches every one of millions of paths.
+- Built-in scopes (Home, Documents, Downloads, All) prepare PDFs and Office files only; your own folders and projects still include text and source files. `fe content index --kinds documents|all` chooses explicitly, and later refreshes keep the choice.
+- Words inside longer words are found: `rechnung` also finds `Rechnungsnummer`. Whole-word hits come first.
+- Live file changes no longer switch document text search off until a full re-run: unchanged documents stay searchable, changed ones are left out until they are re-read.
+- `fe content refresh` re-reads only changed and new documents; Smart Catch-Up runs it for every scope with prepared document text.
+- Several documents are read in parallel; the saved position never skips an unfinished file.
+- macOS: while a scope's document text is still being prepared, Spotlight results are included.
+
 ## 0.3.62
 
 - macOS and Linux: a quieter look. The search field is larger, the scope picker sits inside it, and the default colors are muted. Choose Sage, Carbon, Walnut, Olive, Merlot or Bronze in Settings → Appearance; the earlier themes (Aurora and others) are under Customize colors and corners. Settings still on the old default switch to Sage; any other choice stays.
