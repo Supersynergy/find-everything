@@ -83,3 +83,50 @@ test('preview and exact requests remain separate jobs',async()=>{
     assert.equal(preview.phase,'preview');assert.equal(exact.phase,'exact');assert.equal(reader.status().completed,2);
   }finally{reader.close();}
 });
+
+test('idle reader has no repeating owner timer before or after a request and exits on pipe EOF', async()=>{
+  const {createInterface}=await import('node:readline');
+  const {once}=await import('node:events');
+  const fs=await import('node:fs'),path=await import('node:path'),os=await import('node:os');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fe-reader-'));
+  const file=path.join(dir,'sample.txt');
+  fs.writeFileSync(file,'text');fs.writeFileSync(path.join(dir,'index-documents.txt'),file+'\n');
+  const probe=String.raw`
+    const {serveSearchWorker}=await import('./src/services');
+    const start=globalThis.setInterval,stop=globalThis.clearInterval,active=new Set();
+    let guards=0;
+    globalThis.setInterval=(fn,ms,...args)=>{
+      const timer=start(fn,ms,...args);
+      if(ms===1000){active.add(timer);guards++;}
+      return timer;
+    };
+    globalThis.clearInterval=timer=>{active.delete(timer);stop(timer);};
+    const write=process.stdout.write.bind(process.stdout);
+    process.stdout.write=(data,...args)=>{
+      const ok=write(data,...args);
+      setImmediate(()=>write(JSON.stringify({active:active.size,guards})+'\n'));
+      return ok;
+    };
+    const pending=serveSearchWorker();
+    write(JSON.stringify({active:active.size})+'\n');
+    await pending;`;
+  const child=spawn(process.execPath,['-e',probe],{stdio:['pipe','pipe','inherit'],env:{...process.env,
+    FE_DATA_DIR:dir,FE_CONFIG_DIR:dir,FE_SEARCH_OWNER_PID:String(process.pid),FE_SEARCH_WORKER:'1'}});
+  const exit=once(child,'exit');
+  const lines=createInterface({input:child.stdout!})[Symbol.asyncIterator]();
+  const next=async()=>JSON.parse((await lines.next()).value);
+  const timeout=setTimeout(()=>child.kill('SIGTERM'),8000);
+  try{
+    const before=await next();
+    child.stdin!.write(JSON.stringify({id:1,index:'documents',query:'ext:txt',limit:5,offset:0})+'\n');
+    const answer=await next(),after=await next();
+    child.stdin!.end();
+    assert.equal((await exit)[0],0);
+    assert.equal(answer.error,undefined);assert.deepEqual(answer.data.paths,[file]);
+    assert.equal(before.active,0);assert.equal(after.active,0);assert.ok(after.guards>0);
+  }finally{
+    clearTimeout(timeout);
+    if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await exit;}
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});

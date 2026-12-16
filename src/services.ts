@@ -145,12 +145,14 @@ export async function serveSearchWorker(){
   const lines=createInterface({input:process.stdin,crlfDelay:Infinity});
   const ownerPid=process.ppid;
   let relief:ReturnType<typeof setTimeout>|undefined;
-  const owner=setInterval(()=>{try{if(process.ppid!==ownerPid)process.exit(0);process.kill(ownerPid,0)}catch{process.exit(0)}},1000);owner.unref();
+  // While waiting, stdin is the private service pipe. EOF ends the loop even after a service crash.
+  let owner:ReturnType<typeof setInterval>|undefined;
   try {
     for await(const line of lines){
       clearTimeout(relief);
       if(Buffer.byteLength(line)>32768)throw new Error('Search request exceeds limit');
       const request=JSON.parse(line);let reply:any;
+      owner=setInterval(()=>{try{if(process.ppid!==ownerPid)process.exit(0);process.kill(ownerPid,0)}catch{process.exit(0)}},1000);owner.unref();
       try {
         if(!Number.isSafeInteger(request.id)||!fs.existsSync(indexPathFor(request.index)))throw new Error('No saved index; create it explicitly before searching');
         const data=await searchRaw(request.query,request.index,request.limit,{},false,true,request.offset,true,request.phase==='preview',true);
@@ -159,6 +161,7 @@ export async function serveSearchWorker(){
       let body=JSON.stringify(reply)+'\n';
       if(Buffer.byteLength(body)>4*1024**2)body=JSON.stringify({id:request.id,error:'Search response exceeds 4 MiB'})+'\n';
       if(!process.stdout.write(body))await new Promise<void>(resolve=>process.stdout.once('drain',resolve));
+      clearInterval(owner);owner=undefined;
       // Collect unreachable request scratch after a quiet interval. Keep model,
       // vectors and prepared readers alive so idle use does not become a cold start.
       relief=setTimeout(()=>{(globalThis as typeof globalThis&{Bun:{gc(force:boolean):number}}).Bun.gc(true);},2000);relief.unref();
