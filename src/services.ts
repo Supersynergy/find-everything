@@ -210,7 +210,8 @@ export function createApi(token: string, localSocket = false, warmSearch = true)
     // A finalized filename query can observe changes without an index revision.
     const parsed=parseQuery(normalizedQuery);
     // Spotlight and per-file verification can change independently of our DB revisions.
-    const onDemand=!work.phase&&(!!filenameNeedle(parsed)||broadNewest(parsed)||parsed.match==='contents'&&!!bodyTermGroups(parsed).length);
+    // Explicit content: verifies each hit even in preview, before a watcher or refresh updates the cache.
+    const onDemand=parsed.content!==undefined||!work.phase&&(!!filenameNeedle(parsed)||broadNewest(parsed)||parsed.match==='contents'&&!!bodyTermGroups(parsed).length);
     const key=cacheContext(work).key,hit=onDemand?undefined:cache.get(key);
     if(hit)return {...presentSearch({...hit,query,normalizedQuery},index),elapsedMs:Math.round(performance.now()-started),cacheHit:true};
     const data = await reader.search(work,signal);

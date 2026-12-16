@@ -126,3 +126,40 @@ test('live media cleanup selects exact descendants below a non-BMP directory',as
     fs.rmSync(f.dir,{recursive:true,force:true});
   }
 },15000);
+
+test('socket content revalidates edits before journal delivery and finds refreshed text after restart',async()=>{
+  const f=fixture(),socket=path.join(f.dir,'c.sock'),file=path.join(f.root,'report.txt');
+  let child:ReturnType<typeof spawn>|undefined;
+  const start=async()=>{
+    child=spawn(f.exe,[...f.prefix,'serve','--socket',socket],{env:f.env,stdio:'ignore'});
+    const deadline=Date.now()+5000;
+    while(!fs.existsSync(socket+'.json')){
+      if(child.exitCode!==null||Date.now()>deadline)throw new Error('Test service failed to start');
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+  };
+  const stop=async()=>{
+    if(child?.exitCode===null){const exited=once(child,'exit');child.kill('SIGTERM');await exited;}
+  };
+  const search=(q:string,preview=false)=>socketRequest(socket,'/v1/search?'+new URLSearchParams({q,index:'demo',...(preview?{phase:'preview'}:{})}));
+  try{
+    fs.writeFileSync(file,'obsidian telescope');
+    f.run('index',f.root,'--name','demo');f.run('prepare','--index','demo');
+    f.run('content','index','--index','demo');
+    await start();
+    const old='content:telescope ext:txt',fresh='content:meteorite ext:txt';
+    for(const phase of [false,true])assert.deepEqual((await search(old,phase)).paths,[file]);
+    fs.writeFileSync(file,'obsidian meteorite');
+    for(const phase of [false,true])assert.deepEqual((await search(old,phase)).paths,[]);
+    assert.deepEqual((await search(fresh)).paths,[]);
+    assert.equal(f.run('content','refresh','--index','demo').processed,1);
+    assert.deepEqual((await search(fresh)).paths,[file]);
+    assert.deepEqual((await search('content:meteorite ext:pdf')).paths,[]);
+    await stop();await start();
+    assert.deepEqual((await search(fresh)).paths,[file]);
+    fs.unlinkSync(file);
+    assert.deepEqual((await search(fresh)).paths,[]);
+    await search('ext:txt');
+    assert.equal((await search('ext:txt')).cacheHit,true);
+  }finally{await stop();fs.rmSync(f.dir,{recursive:true,force:true});}
+},30000);
