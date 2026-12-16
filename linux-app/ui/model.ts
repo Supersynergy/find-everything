@@ -107,6 +107,10 @@ export class Model {
   private debounce?: number;
   private catchUpTimer?: number;
   private pollTimer?: number;
+  private polling = false;
+  private retryRevision?: string;
+  private retryAfter = 0;
+  private lastCatchUp = Date.now();
   private cancelled = false;
   private listeners = new Set<() => void>();
 
@@ -134,6 +138,7 @@ export class Model {
         await this.loadPins();
         await this.loadIndexes();
         await backend.setLive(this.autoUpdate);
+        document.addEventListener('visibilitychange', this.visibilityChanged);
         this.schedule();
         this.search();
       }
@@ -187,26 +192,61 @@ export class Model {
     if (before !== Q.effectiveQuery(this.view, '', true)) this.search(true);
     if (patch.refreshSeconds) this.schedule();
   }
+  private visibilityChanged = () => {
+    this.schedule();
+    if (!document.hidden) void this.poll();
+  };
   private schedule() {
-    clearInterval(this.catchUpTimer); clearInterval(this.pollTimer);
-    if (this.display.autoCatchUpMinutes > 0) this.catchUpTimer = window.setInterval(() => { if (!this.indexing && !this.syncing && !this.searching && !this.needsIndex) this.catchUp(this.scope, true); }, this.display.autoCatchUpMinutes * 60000);
-    this.pollTimer = window.setInterval(() => this.poll(), this.view.refreshSeconds * 1000);
+    clearTimeout(this.catchUpTimer); clearInterval(this.pollTimer);
+    if (document.hidden) return;
+    this.scheduleCatchUp();
+    if (this.autoUpdate) this.pollTimer = window.setInterval(() => this.poll(), Math.max(1, this.view.refreshSeconds || 5) * 1000);
+  }
+  private scheduleCatchUp(retry = false) {
+    const interval = this.display.autoCatchUpMinutes * 60000;
+    if (!(interval > 0) || document.hidden) return;
+    this.catchUpTimer = window.setTimeout(async () => {
+      if (document.hidden) return;
+      if (this.indexing || this.syncing || this.searching || this.needsIndex) return this.scheduleCatchUp(true);
+      this.lastCatchUp = Date.now();
+      await this.catchUp(this.scope, true);
+      clearTimeout(this.catchUpTimer);
+      this.scheduleCatchUp();
+    }, retry ? 30000 : Math.max(0, interval - (Date.now() - this.lastCatchUp)));
   }
   private async poll() {
-    if (!this.autoUpdate || this.searching || this.indexing || document.hidden) return;
+    if (this.polling || !this.autoUpdate || this.searching || this.indexing || document.hidden) return;
+    const scope = this.scope, note = this.liveNote, problem = this.liveProblem, pins = this.pins;
+    const active = () => this.autoUpdate && !document.hidden && this.scope === scope;
+    this.polling = true;
     try {
-      const u = await backend.api(`/v1/updates?index=${encodeURIComponent(this.scope)}`);
+      const u = await backend.api(`/v1/updates?index=${encodeURIComponent(scope)}`);
+      if (!active()) return;
+      // The service revision does not include pins edited in another window.
+      await this.loadPins();
+      if (!active()) return;
       this.liveProblem = u.problem ?? undefined;
       this.liveNote = u.watching ? (u.pending > 0 ? 'Updating changed file properties…' : 'Automatic updates active') : 'Automatic updates unavailable; reopen the app to retry';
-      const revision = this.scope + u.revision;
-      await this.loadPins();
-      if (this.liveRevision !== undefined && this.liveRevision !== revision) this.search(true, true);
-      this.liveRevision = revision;
-    } catch (e) { this.liveNote = 'Automatic updates unavailable: ' + message(e); this.liveRevision = undefined; }
-    this.emit();
+      const revision = scope + u.revision;
+      if (this.liveRevision === undefined) this.liveRevision = revision;
+      if (this.liveRevision !== revision && !this.searching && !this.indexing && !this.needsIndex) {
+        if (revision !== this.retryRevision || Date.now() >= this.retryAfter) {
+          clearTimeout(this.debounce);
+          this.fetching.clear();
+          await this.runSearch(++this.generation, true, revision);
+          return;
+        }
+        this.liveNote = note;
+      }
+    } catch (e) {
+      if (!active()) return;
+      this.liveNote = 'Automatic updates unavailable: ' + message(e);
+    } finally { this.polling = false; }
+    if (note !== this.liveNote || problem !== this.liveProblem || pins.size !== this.pins.size || [...pins].some(p => !this.pins.has(p))) this.emit();
   }
   setAutoUpdate(on: boolean) {
-    this.autoUpdate = on; this.liveRevision = undefined;
+    this.autoUpdate = on;
+    this.schedule();
     this.liveNote = on ? 'Starting automatic updates…' : 'Automatic updates paused';
     this.persist();
     backend.setLive(on).catch(e => this.fail(message(e)));
@@ -285,7 +325,7 @@ export class Model {
     for (const item of missing) { const s = stats.get(item.path); if (s?.exists) { item.size ??= s.size; item.mtime ??= s.mtime; item.dir ??= s.dir; } }
     this.emit();
   }
-  private async runSearch(generation: number, preserve: boolean) {
+  private async runSearch(generation: number, preserve: boolean, revision?: string) {
     const started = performance.now();
     const text = this.query.trim();
     try {
@@ -295,6 +335,7 @@ export class Model {
         if (s.exists) {
           if (generation !== this.generation) return;
           this.pages = new Map([[0, [{ path: expanded, name: baseName(expanded), size: s.size, mtime: s.mtime, dir: s.dir }]]]);
+          if (revision) this.liveRevision = revision;
           this.finish(1, undefined, started);
           return;
         }
@@ -313,10 +354,12 @@ export class Model {
         if (generation !== this.generation) return;
       }
       this.publish(reply, offset, started, false, preserve || this.provisional);
+      if (revision) { this.liveRevision = revision; this.retryRevision = undefined; }
       this.preparedAutomatically.delete(this.scope);
       await this.hydrate(offset, generation);
     } catch (e) {
       if (generation !== this.generation) return;
+      if (revision) { this.retryRevision = revision; this.retryAfter = Date.now() + 15000; }
       if (preserve) this.liveNote = 'Background refresh failed: ' + message(e);
       else if (Q.needsPreparation(message(e)) && !this.indexing && !this.preparedAutomatically.has(this.scope)) {
         // Finish the interrupted preparation instead of telling the user to run a command; it resumes where it

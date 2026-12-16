@@ -156,3 +156,56 @@ test('smart folder refresh only updates previously prepared text and remains bou
     expect(searches).toBe(2);
   } finally { backend.feJson = original; }
 });
+
+test('idle timers stop when hidden or paused; visible polling coalesces and recovers after failure', async () => {
+  const model = new Model(), saved = { api: backend.api, loadData: backend.loadData };
+  const m = model as unknown as { schedule(): void; visibilityChanged(): void; poll(): Promise<void> };
+  const g = globalThis as any;
+  const old = { window: g.window, document: g.document };
+  let reads = 0, renders = 0, searches = 0, revision = 1, fail = false, pinData = '[]';
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  g.window = { setTimeout, setInterval: (fn: () => void, ms: number) => {
+    const timer = setInterval(fn, ms); timers.push(timer); return timer;
+  } };
+  g.document = { hidden: false };
+  model.display.autoCatchUpMinutes = 0;
+  model.subscribe(() => { renders++; });
+  backend.api = (async (url: string) => {
+    if (url.startsWith('/v1/search')) {
+      if (++searches === 1) throw new Error('search unavailable');
+      return reply([b]);
+    }
+    reads++; if (fail) throw new Error('offline'); return { watching: true, revision };
+  }) as typeof backend.api;
+  backend.loadData = async () => pinData;
+  try {
+    model.autoUpdate = false; m.schedule(); expect(timers.length).toBe(0);
+    model.autoUpdate = true; m.schedule(); expect(timers.length).toBe(1);
+    await Promise.all([m.poll(), m.poll()]); expect(reads).toBe(1);
+    await m.poll(); expect(renders).toBe(1); expect(searches).toBe(0);
+    pinData = '["/docs/a.pdf"]'; await m.poll(); expect(renders).toBe(2);
+    fail = true; await m.poll(); fail = false; revision++;
+    g.document.hidden = true; m.visibilityChanged(); await m.poll();
+    expect(reads).toBe(4); expect(timers[0].hasRef()).toBe(false);
+    g.document.hidden = false; m.visibilityChanged(); await Bun.sleep(0);
+    expect(searches).toBe(1); expect(reads).toBe(5);
+    expect(model.liveNote).toContain('search unavailable');
+    await m.poll(); expect(searches).toBe(1);
+    (model as any).retryAfter = 0;
+    await m.poll(); expect(searches).toBe(2); expect(model.item(0)?.path).toBe(b);
+    await m.poll(); expect(searches).toBe(2);
+    model.autoUpdate = false; m.schedule(); expect(timers[1].hasRef()).toBe(false);
+    const scheduled: { fn: () => Promise<void>; delay: number }[] = [];
+    g.window.setTimeout = (fn: () => Promise<void>, delay: number) => { scheduled.push({ fn, delay }); };
+    model.display.autoCatchUpMinutes = 15; (model as any).lastCatchUp = 0;
+    let syncs = 0;
+    model.catchUp = async () => { syncs++; };
+    model.searching = true; m.schedule(); expect(scheduled[0].delay).toBe(0);
+    await scheduled[0].fn(); expect(syncs).toBe(0); expect(scheduled[1].delay).toBe(30000);
+    model.searching = false; await scheduled[1].fn(); expect(syncs).toBe(1);
+    expect(scheduled[2].delay).toBeGreaterThan(800000);
+  } finally {
+    timers.forEach(clearInterval); Object.assign(backend, saved);
+    for (const [k,v] of Object.entries(old)) if (v === undefined) delete g[k]; else g[k] = v;
+  }
+});
