@@ -688,11 +688,17 @@ export class Model {
       this.syncing = true; this.syncNote = `Syncing ${scopeLabel(scope)}…`; this.emit();
       try {
         const r = await backend.feJson(['catch-up', 'auto', '--index', scope, '--json']);
-        if (r.recorded > 0) {
-          await this.loadIndexes();
-          if (!silent) this.flash(r.synced ? `Synced ${r.recorded} recent paths in ${scopeLabel(scope)}` : `Recorded ${r.recorded} paths (${r.remainingBehind ?? 0} pending sync)`);
-          if (this.rows.size <= 1) this.search(true, true);
-        } else if (!silent) this.flash(`${scopeLabel(scope)} is up to date`);
+        const text = r.contents;
+        if (r.recorded > 0) await this.loadIndexes();
+        if (scope === this.scope && (r.recorded > 0 || text?.processed > 0)) this.search(true, true);
+        if (!silent) {
+          if (text?.error) this.fail('Document refresh failed: ' + text.error);
+          else if (text?.pending) this.flash('Document refresh incomplete. Run Smart Catch-Up again to continue.');
+          else if (r.remainingRoots?.length) this.flash('Folder sync incomplete. Run Smart Catch-Up again to continue.');
+          else if (r.recorded > 0) this.flash(r.synced ? `Synced ${r.recorded} recent paths in ${scopeLabel(scope)}` : `Recorded ${r.recorded} paths (${r.remainingBehind ?? 0} pending sync)`);
+          else if (text?.processed > 0) this.flash(`Checked ${text.processed} documents in ${scopeLabel(scope)}`);
+          else this.flash(`${scopeLabel(scope)} is up to date`);
+        }
       } finally { this.syncing = false; this.syncNote = ''; this.emit(); }
     });
   }
@@ -702,7 +708,20 @@ export class Model {
     if (!folder || !paths.length) return this.catchUp(scope);
     return this.job(`Smart refreshing ${scope}…`, scope, async () => {
       const r = await backend.feJson(['extend', ...paths, '--index', scope, '--json'], 'index');
-      return `Refreshed ${scope}: +${r.added ?? 0} · ${r.updated ?? 0} updated · ${r.removed ?? 0} pruned`;
+      const summary = `Refreshed ${scope}: +${r.added ?? 0} · ${r.updated ?? 0} updated · ${r.removed ?? 0} pruned`;
+      if (this.cancelled) return;
+      try {
+        const status = await backend.feJson(['content', 'status', '--index', scope, '--json'], 'index');
+        if (this.cancelled) return;
+        if (status.exists) {
+          const text = await backend.feJson(['content', 'refresh', '--index', scope, '--max-files', '500', '--seconds', '20', '--json'], 'index');
+          if (this.cancelled) return;
+          if (text.pending) return summary + ' · Document refresh incomplete. Refresh again to continue.';
+        }
+        return summary;
+      } catch (e) {
+        if (!this.cancelled) return summary + ' · Document refresh failed: ' + message(e);
+      }
     });
   }
   async extendWithFolder() {

@@ -105,3 +105,54 @@ test('broad scopes prepare document text from PDFs and Office files, own folders
   expect(contentIndexArgs('everything', false)).toContain('documents');
   expect(contentIndexArgs('my-project', true)).toEqual(expect.arrayContaining(['--kinds', 'all', '--ocr']));
 });
+
+test('catch-up refreshes the active selection once for text-only edits, not for idle or other scopes', async () => {
+  const model = new Model(), original = backend.feJson;
+  model.query = 'content:comet'; model.rows = new Set([0, 1]);
+  const searches: boolean[][] = [];
+  model.search = (force = false, preserve = false) => { searches.push([force, preserve]); };
+  model.flash = text => { model.toast = text; };
+  let contents: object = { processed: 1 };
+  const remainingRoots: string[] = [];
+  backend.feJson = (async () => ({ recorded: 0, contents, remainingRoots })) as typeof backend.feJson;
+  try {
+    await model.catchUp(model.scope, true);
+    expect(searches).toEqual([[true, true]]);
+    await model.catchUp('downloads');
+    contents = { processed: 0 }; await model.catchUp();
+    contents = { pending: 1 }; await model.catchUp();
+    expect(model.toast).toContain('incomplete');
+    contents = { error: 'locked' }; await model.catchUp();
+    expect(model.actionError).toContain('locked');
+    expect(model.toast).not.toContain('up to date');
+    expect(searches).toHaveLength(1);
+    remainingRoots.push('/docs'); contents = { processed: 1 }; await model.catchUp();
+    expect(model.toast).toContain('Folder sync incomplete');
+    expect(searches).toHaveLength(2);
+  } finally { backend.feJson = original; }
+});
+
+test('smart folder refresh only updates previously prepared text and remains bounded', async () => {
+  const model = new Model(), original = backend.feJson;
+  model.scope = 'reports';
+  model.scopes = [{ name: 'reports', paths: ['/reports'], exists: true, stale: false }];
+  model.flash = text => { model.toast = text; };
+  let searches = 0, exists = false;
+  model.search = () => { searches++; };
+  const calls: string[][] = [];
+  backend.feJson = (async (args: string[]) => {
+    calls.push(args);
+    if (args[0] === 'indexes') return model.scopes;
+    if (args[1] === 'status') return { exists };
+    return { pending: 1 };
+  }) as typeof backend.feJson;
+  try {
+    await model.refreshScope('reports');
+    expect(calls.map(args => args[1])).toEqual(['/reports', 'status', '--json']);
+    exists = true;
+    await model.refreshScope('reports');
+    expect(calls.filter(args => args[1] === 'refresh')).toEqual([['content', 'refresh', '--index', 'reports', '--max-files', '500', '--seconds', '20', '--json']]);
+    expect(model.toast).toContain('incomplete');
+    expect(searches).toBe(2);
+  } finally { backend.feJson = original; }
+});
