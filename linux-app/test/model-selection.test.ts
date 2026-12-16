@@ -209,3 +209,68 @@ test('idle timers stop when hidden or paused; visible polling coalesces and reco
     for (const [k,v] of Object.entries(old)) if (v === undefined) delete g[k]; else g[k] = v;
   }
 });
+
+test('Enter stays local until a confirmed zero; timeout retains preview and Retry requests only exact results', async () => {
+  const model = new Model(), saved = backend.api, g = globalThis as any, old = g.window;
+  g.window = { setTimeout, clearTimeout };
+  const phases: string[] = [];
+  let web = 0, opened = 0;
+  model.query = 'comet'; model.searchWeb = async () => { web++; }; model.openSelection = async () => { opened++; };
+  const run = () => (model as any).runSearch(0, false);
+  try {
+    for (const status of [{ partial: {} }, { previous: {} }, { lookupUnavailable: 'busy' }, { lookupUnavailable: 'prepare' }]) {
+      backend.api = (async () => ({ ...reply([]), ...status })) as typeof backend.api;
+      await run(); model.enter(); expect(model.provisional).toBe(true); expect(model.error).toBeTruthy();
+    }
+    backend.api = (async (url: string) => {
+      phases.push(url.includes('phase=preview') ? 'preview' : 'exact');
+      if (phases.length === 1) return reply([], true);
+      if (phases.length === 2) { model.enter(); return reply([a], true); }
+      if (phases.length === 3) throw new Error('Search exceeded 12 seconds');
+      return { ...reply([]), coverage: { matched: 0 }, complete: true };
+    }) as typeof backend.api;
+    await run(); expect(web).toBe(0);
+    expect(model.provisional).toBe(true); expect(model.item(0)?.path).toBe(a);
+    const retry = async (target: number) => {
+      await new Promise<void>(resolve => {
+        const unsubscribe = model.subscribe(() => {
+          if (phases.length === target && (model.error === 'Search exceeded 12 seconds' || !model.provisional)) { unsubscribe(); resolve(); }
+        });
+        model.retrySearch();
+      });
+    };
+    await retry(3);
+    expect(model.error).toBe('Search exceeded 12 seconds'); expect(model.total).toBe(1);
+    model.enter(); expect(opened).toBe(1);
+    await retry(4); expect(model.provisional).toBe(false); model.enter();
+    expect(web).toBe(1); expect(phases).toEqual(['preview', 'exact', 'exact', 'exact']);
+    model.setQuery('next'); model.enter(); expect(web).toBe(1); expect(model.current).toBeUndefined();
+    clearTimeout((model as any).debounce);
+  } finally { backend.api = saved; if (old === undefined) delete g.window; else g.window = old; }
+});
+
+test('a live update revokes zero immediately; a retry after an empty preview restores keyboard focus', async () => {
+  const model = new Model(), saved = backend.api;
+  model.query = 'comet'; model.autoUpdate = true;
+  let web = 0, requests = 0;
+  model.searchWeb = async () => { web++; };
+  const m = model as any, g = globalThis as any, old = g.document;
+  g.document = { hidden: false };
+  model.loadPins = async () => {};
+  try {
+    backend.api = (async () => ({ ...reply([]), coverage: { matched: 0 }, complete: true })) as typeof backend.api;
+    await m.runSearch(0, false); model.enter(); expect(web).toBe(1);
+    backend.api = (async () => { model.enter(); throw new Error('offline'); }) as typeof backend.api;
+    await m.runSearch(0, true, 'home1'); model.enter(); expect(web).toBe(1);
+    m.liveRevision = 'home1';
+    backend.api = (async (url: string) => {
+      if (url.startsWith('/v1/updates')) return { watching: true, revision: 2 };
+      requests++; return { ...reply([]), partial: {} };
+    }) as typeof backend.api;
+    await m.poll(); await m.poll(); expect(requests).toBe(1);
+    expect(model.provisional).toBe(true);
+    backend.api = (async () => reply([a])) as typeof backend.api;
+    await m.runSearch(m.generation, true);
+    expect(model.current?.path).toBe(a); expect([...model.rows]).toEqual([0]);
+  } finally { backend.api = saved; if (old === undefined) delete g.document; else g.document = old; }
+});

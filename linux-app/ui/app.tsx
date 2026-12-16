@@ -464,7 +464,7 @@ function handleKey(m: Model, e: KeyboardEvent) {
     case ':PageDown': return done(() => m.select(m.selected + page));
     case ':Home': case 'C:ArrowUp': if (results) done(() => m.select(0)); return;
     case ':End': case 'C:ArrowDown': if (results) done(() => m.select(m.total - 1)); return;
-    case ':Enter': return done(() => !m.total && !m.searching && m.query.length > 1 && !m.error ? m.searchWeb() : m.openSelection());
+    case ':Enter': return done(() => m.enter());
     case 'C:Enter': return done(() => m.openFolder());
     case 'A:Enter': return done(() => m.current && m.reveal(m.current.path));
     case ':Escape': return done(() => results ? m.focusSearch() : m.query ? m.clearQuery() : m.hide());
@@ -534,12 +534,12 @@ function App() {
       {m.actionError ? <button onClick={() => m.set({ actionError: undefined })}>Dismiss</button>
         : error.includes('semantic setup') ? <button onClick={() => m.sounds(true)}>Set up sound search</button>
         : m.needsIndex ? <><button onClick={() => m.rebuild()}>Index {scopeLabel(m.scope)}</button><button onClick={() => m.indexFolder()}>Index Folder…</button></>
-        : <button onClick={() => m.search(true)}>Retry</button>}
+        : <button onClick={() => m.retrySearch()}>Retry</button>}
     </div>}
     <main>
       {m.indexing && !m.progress ? <div class="empty"><span class="spinner" /><p>{m.indexingStatus}</p><button onClick={() => m.stopIndexing()}>Stop</button></div>
-        : !m.total ? <div class="empty"><p>{m.indexing ? 'Your files will appear when the index is ready' : m.searching ? 'Searching…' : m.needsIndex ? 'No saved index for this scope' : m.unknownProperties ? 'No matches with known file properties' : 'No matches'}</p>
-          {!m.indexing && !m.searching && !m.error && m.query.length > 1 && <small>{m.unknownProperties ? `Size/date are unknown for ${m.unknownProperties} matching paths. See Search details.` : 'Try a name, ext:pdf, or open search help.'}</small>}</div>
+        : !m.total ? <div class="empty"><p>{m.indexing ? 'Your files will appear when the index is ready' : m.searching ? 'Searching…' : m.provisional ? (m.error ? 'Search incomplete' : 'Checking all results…') : m.needsIndex ? 'No saved index for this scope' : m.unknownProperties ? 'No matches with known file properties' : 'No matches'}</p>
+          {!m.indexing && !m.searching && !m.provisional && !m.error && m.query.length > 1 && <small>{m.unknownProperties ? `Size/date are unknown for ${m.unknownProperties} matching paths. See Search details.` : 'Try a name, ext:pdf, or open search help.'}</small>}</div>
         : <><Table m={m} />{m.showDetail && m.current && <Preview m={m} path={m.current.path} />}</>}
     </main>
     <Footer m={m} />

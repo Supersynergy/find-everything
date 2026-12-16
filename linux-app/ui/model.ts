@@ -13,7 +13,7 @@ export interface SavedSearch { id: string; query: string; index: string }
 export interface Display extends ThemeSettings { themeVersion?: number; hiddenFilters: string[]; appearance: 'system' | 'light' | 'dark'; compact: boolean; showPath: boolean; showType: boolean; showSize: boolean; showModified: boolean; showIcons: boolean; stripedRows: boolean; groupResults: boolean; habitRanking: boolean; rememberHistory: boolean; fontSize: number; debounceMs: number; nameColumnWidth: number; showQuickFilters: boolean; autoCatchUpMinutes: number }
 export interface IndexProgress { phase: 'scan' | 'prepare' | 'complete'; files: number; bytesRead?: number; totalBytes?: number; paused: boolean }
 export interface Dialog { title: string; message?: string; ok?: string; cancel?: string; danger?: boolean; checkbox?: string; rows?: [string, string][]; options?: { label: string; value: string }[]; done: (result: { ok: boolean; checked: boolean; choice?: string }) => void }
-interface Reply { paths: string[]; properties?: { path: string; size?: number; mtime?: number; dir?: number }[]; coverage?: { matched: number | null; metadataUnknown?: number | null }; snapshotId?: string; warnings?: string[]; normalizedQuery?: string; provisional?: boolean; semantic?: boolean }
+interface Reply { paths: string[]; properties?: { path: string; size?: number; mtime?: number; dir?: number }[]; coverage?: { matched: number | null; metadataUnknown?: number | null }; snapshotId?: string; warnings?: string[]; normalizedQuery?: string; provisional?: boolean; partial?: object; previous?: object; lookupUnavailable?: string; complete?: boolean; semantic?: boolean }
 export interface Action { title: string; hint: string; run: () => void; needsItem?: boolean }
 
 const DEFAULT_DISPLAY: Display = { ...DEFAULT_THEME, themeVersion: 2, hiddenFilters: [], appearance: 'system', compact: true, showPath: true, showType: true, showSize: true, showModified: true, showIcons: true, stripedRows: true, groupResults: false, habitRanking: true, rememberHistory: true, fontSize: 13, debounceMs: 0, nameColumnWidth: 240, showQuickFilters: true, autoCatchUpMinutes: 15 };
@@ -49,6 +49,13 @@ export class Model {
   query = '';
   total = 0;
   provisional = false;
+  private confirmedEmpty = false;
+  enter() {
+    if (this.searching || this.indexing || this.hint) return;
+    if (this.total) return this.openSelection();
+    if (this.confirmedEmpty && !this.provisional && !this.error && !this.actionError && this.query.trim().length > 1) return this.searchWeb();
+  }
+  retrySearch() { this.error = undefined; this.search(true, this.provisional); }
   searching = false;
   pages = new Map<number, Item[]>();
   snapshot?: string;
@@ -215,7 +222,7 @@ export class Model {
     }, retry ? 30000 : Math.max(0, interval - (Date.now() - this.lastCatchUp)));
   }
   private async poll() {
-    if (this.polling || !this.autoUpdate || this.searching || this.indexing || document.hidden) return;
+    if (this.polling || (this.provisional && !this.error) || !this.autoUpdate || this.searching || this.indexing || document.hidden) return;
     const scope = this.scope, note = this.liveNote, problem = this.liveProblem, pins = this.pins;
     const active = () => this.autoUpdate && !document.hidden && this.scope === scope;
     this.polling = true;
@@ -229,6 +236,7 @@ export class Model {
       this.liveNote = u.watching ? (u.pending > 0 ? 'Updating changed file properties…' : 'Automatic updates active') : 'Automatic updates unavailable; reopen the app to retry';
       const revision = scope + u.revision;
       if (this.liveRevision === undefined) this.liveRevision = revision;
+      if (this.liveRevision !== revision) this.confirmedEmpty = false;
       if (this.liveRevision !== revision && !this.searching && !this.indexing && !this.needsIndex) {
         if (revision !== this.retryRevision || Date.now() >= this.retryAfter) {
           clearTimeout(this.debounce);
@@ -300,6 +308,11 @@ export class Model {
     clearTimeout(this.debounce);
     const generation = ++this.generation;
     this.fetching.clear();
+    this.confirmedEmpty = false;
+    if (!preserve) {
+      this.provisional = false; this.error = undefined;
+      this.pages.clear(); this.total = 0; this.rows.clear(); this.snapshot = undefined;
+    }
     this.hint = Q.incompleteHint(this.query);
     if (this.indexing && !preserve) { this.emit(); return; }
     if (this.hint) { this.searching = true; this.emit(); return; }
@@ -327,6 +340,7 @@ export class Model {
   }
   private async runSearch(generation: number, preserve: boolean, revision?: string) {
     const started = performance.now();
+    this.confirmedEmpty = false;
     const text = this.query.trim();
     try {
       if (/^[~/]/.test(text)) {
@@ -348,19 +362,29 @@ export class Model {
       const offset = preserve ? Math.floor(this.selected / PAGE) * PAGE : 0;
       let reply = await backend.api<Reply>(this.route(text, offset, generation, !preserve));
       if (generation !== this.generation) return;
-      if (reply.provisional) {
+      if (!preserve && reply.provisional && !reply.partial && !reply.previous && (!reply.lookupUnavailable || reply.lookupUnavailable === 'catch-up')) {
         this.publish(reply, offset, started, true);
         reply = await backend.api<Reply>(this.route(text, offset, generation));
         if (generation !== this.generation) return;
       }
-      this.publish(reply, offset, started, false, preserve || this.provisional);
+      if (reply.lookupUnavailable || reply.partial || reply.previous || reply.provisional) {
+        if (revision) { this.retryRevision = revision; this.retryAfter = Date.now() + 15000; }
+        if (reply.paths.length || !this.provisional) this.publish(reply, offset, started, true, preserve || this.provisional);
+        this.error = reply.lookupUnavailable ? (reply.warnings?.[0] ?? 'Search lookup unavailable. Retry the search.')
+          : reply.previous ? 'Showing an earlier index. Retry when the current index is ready.'
+          : reply.partial ? 'Showing a partial index. Retry when indexing finishes.' : 'Only preview results available. Retry the search.';
+        this.emit();
+        return;
+      }
+      this.publish(reply, offset, started, false, preserve || (this.provisional && this.total > 0));
       if (revision) { this.liveRevision = revision; this.retryRevision = undefined; }
       this.preparedAutomatically.delete(this.scope);
       await this.hydrate(offset, generation);
     } catch (e) {
       if (generation !== this.generation) return;
       if (revision) { this.retryRevision = revision; this.retryAfter = Date.now() + 15000; }
-      if (preserve) this.liveNote = 'Background refresh failed: ' + message(e);
+      if (this.provisional) this.error = message(e);
+      else if (preserve) this.liveNote = 'Background refresh failed: ' + message(e);
       else if (Q.needsPreparation(message(e)) && !this.indexing && !this.preparedAutomatically.has(this.scope)) {
         // Finish the interrupted preparation instead of telling the user to run a command; it resumes where it
         // stopped, shows its progress, and searches again when done.
@@ -376,7 +400,7 @@ export class Model {
   private publish(reply: Reply, offset: number, started: number, provisional: boolean, preserve = false) {
     // Provisional and live results can reorder or remove rows. Never carry a selection
     // forward by row number: file actions must still target the paths the user selected.
-    const keep = preserve && !this.queryChanged;
+    const keep = preserve && !this.queryChanged && !(this.provisional && !this.total);
     const selectedPaths = keep ? new Set(Array.from(this.rows, row => this.item(row)?.path)) : undefined;
     const selectedPath = keep ? this.current?.path : undefined;
     const anchorPath = keep ? this.item(this.anchor)?.path : undefined;
@@ -399,6 +423,7 @@ export class Model {
       this.anchor = anchor ?? this.selected;
     }
     this.unknownProperties = reply.coverage?.metadataUnknown ?? 0;
+    this.confirmedEmpty = !provisional && !offset && !reply.paths.length && reply.coverage?.matched === 0 && !this.unknownProperties && reply.complete !== false;
     let note = (reply.warnings ?? []).join(' ');
     if (reply.normalizedQuery && reply.normalizedQuery !== this.query) note = `${reply.normalizedQuery}  ${note}`;
     this.note = note;
@@ -746,6 +771,7 @@ export class Model {
     });
   }
   refreshScope(scope: string) {
+    if (this.syncing) return;
     const folder = !BUILTIN.includes(scope) && scope !== 'everything';
     const paths = this.info(scope)?.paths.filter(p => p !== '/') ?? [];
     if (!folder || !paths.length) return this.catchUp(scope);
