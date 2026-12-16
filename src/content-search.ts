@@ -292,14 +292,17 @@ export async function indexContents(index:string,maxFiles=500,seconds=60,signal?
       })));
       transaction(store,()=>{files.forEach((file,i)=>{if(results[i].status!=='ok')skipped++;write(file,results[i],stamp);});after();});
     };
-    const full=!(options.refresh&&getMeta(store,'complete')==='1'&&sameBase(stored,cheap));
+    const state=getMeta(store,'complete');
+    const full=!(options.refresh&&(state==='1'||state==='refresh')&&sameBase(stored,cheap));
     if(!full) {
       // Refresh: re-check only what is cached (a few thousand documents) and journal changes since the last pass, not the whole path list.
       const source={stamp:cheap,delta:changesSince(index,revisionOf(stored))};
       const rows=store.query('SELECT * FROM files').all() as FileRow[];
       const known=new Set(rows.map(r=>r.path));
       const gone:string[]=[];
-      const enqueue=async(file:string)=>{processed++;batch.push(file);if(batch.length>=limit)await flush(stored,()=>{});};
+      // A committed batch may outlive this process. Resume by checking the remaining files, not by walking the base again.
+      const saveBatch=()=>flush(stored,()=>setMeta(store,'complete','refresh'));
+      const enqueue=async(file:string)=>{processed++;batch.push(file);if(batch.length>=limit)await saveBatch();};
       for(const row of rows) {
         if(processed>=maxFiles||performance.now()>=deadline){stopped=true;break;}
         signal?.throwIfAborted();
@@ -315,18 +318,22 @@ export async function indexContents(index:string,maxFiles=500,seconds=60,signal?
         if(known.has(file)||!path.isAbsolute(file)||/[\r\n\0]/.test(file)||!wanted(file,kinds,ocr))continue;
         await enqueue(file);
       }
-      if(batch.length)await flush(stored,()=>{});
+      if(batch.length)await saveBatch();
       const done=!stopped&&stampOf(index)===source.stamp;
-      transaction(store,()=>{
+      // A write transaction advances the public snapshot revision, invalidating dependent indexes.
+      const advance=done&&stored!==source.stamp;
+      const next=done?'1':'refresh';
+      if(gone.length||advance||(processed?'refresh':state)!==next)transaction(store,()=>{
         for(const file of gone){removeBody(store,file);store.query('DELETE FROM extraction WHERE path=?').run(file);store.query('DELETE FROM files WHERE path=?').run(file);}
-        if(done){store.query('UPDATE files SET seen=?').run(source.stamp);setMeta(store,'source',source.stamp);}
+        if(advance){store.query('UPDATE files SET seen=?').run(source.stamp);setMeta(store,'source',source.stamp);}
+        setMeta(store,'complete',next);
       });
       const status=contentStatus(index);
       return {...status,processed,reused,skipped:status.skipped,pending:done?0:1,remainingUnknown:!done,refreshed:true};
     }
     const source=sourceState(index);
     if(stored!==source.stamp)transaction(store,()=>{setMeta(store,'source',source.stamp);setMeta(store,'cursor',0);setMeta(store,'addition',0);setMeta(store,'complete',0);});
-    if(getMeta(store,'complete')==='1')transaction(store,()=>{setMeta(store,'cursor',0);setMeta(store,'addition',0);setMeta(store,'complete',0);});
+    else if(state==='1'||state==='refresh')transaction(store,()=>{setMeta(store,'cursor',0);setMeta(store,'addition',0);setMeta(store,'complete',0);});
     let cursor=Number(getMeta(store,'cursor')||0),addition=Number(getMeta(store,'addition')||0);
     const checkpoint=()=>{setMeta(store,'cursor',cursor);setMeta(store,'addition',addition);};
     const touched:string[]=[];

@@ -233,3 +233,31 @@ test('a PDF without a text layer is recorded once and not read again until it ch
   assert.equal(result.a.skipped,1);assert.equal(result.b.reused,1);assert.equal(result.b.processed,0);
   assert.equal(fs.readFileSync(calls,'utf8').trim().split('\n').length,1);
 }));
+
+test('refresh across restarts preserves idle snapshots and resumes edits without false completion',()=>fixture((root,cache)=>{
+  const files=['one','two','three'].map(name=>path.join(root,name+'.txt'));
+  for(const file of files)fs.writeFileSync(file,'oldcomet');
+  snapshot(cache,files);
+  const initial=evaluate(root,`await c.indexContents('documents');console.log(JSON.stringify({id:c.contentSnapshotId('documents'),db:c.contentPath('documents')}));`);
+  const refresh=(limit=10)=>evaluate(root,`const r=await c.indexContents('documents',${limit},5,undefined,{refresh:true});
+    console.log(JSON.stringify({...r,id:c.contentSnapshotId('documents')}));`);
+  const search=(word:string)=>evaluate(root,`const r=await c.searchContents('documents',{...e.parseQuery('sort:name'),content:${JSON.stringify(word)}});
+    console.log(JSON.stringify(r.paths));`);
+  const before=fs.readFileSync(initial.db),mtime=fs.statSync(initial.db).mtimeMs;
+  const idle=refresh();
+  assert.equal(idle.processed,0);assert.equal(idle.id,initial.id);
+  assert.equal(fs.statSync(initial.db).mtimeMs,mtime);assert.ok(before.equals(fs.readFileSync(initial.db)));
+  for(const file of files.slice(0,2))fs.writeFileSync(file,'newmeteor');
+  assert.deepEqual(search('oldcomet'),[files[2]]);
+  const partial=refresh(1);
+  assert.equal(partial.pending,1);assert.equal(partial.complete,false);
+  assert.equal(evaluate(root,`console.log(JSON.stringify(c.contentStatus('documents')))`).pending,1);
+  const done=refresh();
+  assert.equal(done.complete,true);assert.equal(done.processed,1);
+  assert.deepEqual(search('newmeteor'),files.slice(0,2));assert.notEqual(done.id,initial.id);
+  fs.unlinkSync(files[2]);
+  const removed=refresh();
+  assert.equal(removed.indexed,2);assert.notEqual(removed.id,done.id);
+  assert.deepEqual(search('oldcomet'),[]);
+  assert.equal(refresh().id,removed.id);
+}));
