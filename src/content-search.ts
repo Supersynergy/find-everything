@@ -306,9 +306,9 @@ export async function indexContents(index:string,maxFiles=500,seconds=60,signal?
       for(const row of rows) {
         if(processed>=maxFiles||performance.now()>=deadline){stopped=true;break;}
         signal?.throwIfAborted();
-        if(!source.delta.visible(row.path)){gone.push(row.path);continue;}
+        if(!source.delta.visible(row.path)){gone.push(row.path);processed++;continue;}
         let stat:fs.Stats;
-        try{stat=fs.lstatSync(row.path);}catch(error){if(['ENOENT','ENOTDIR'].includes(errorCode(error))){gone.push(row.path);continue;}throw error;}
+        try{stat=fs.lstatSync(row.path);}catch(error){if(['ENOENT','ENOTDIR'].includes(errorCode(error))){gone.push(row.path);processed++;continue;}throw error;}
         if(sameFile(row,stat)&&FINAL_STATUSES.has(row.status)){reused++;continue;}
         if(sameFile(row,stat))continue; // an earlier failure; an explicit run retries it
         await enqueue(row.path);

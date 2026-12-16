@@ -257,7 +257,7 @@ test('refresh across restarts preserves idle snapshots and resumes edits without
   assert.deepEqual(search('newmeteor'),files.slice(0,2));assert.notEqual(done.id,initial.id);
   fs.unlinkSync(files[2]);
   const removed=refresh();
-  assert.equal(removed.indexed,2);assert.notEqual(removed.id,done.id);
+  assert.equal(removed.processed,1);assert.equal(removed.indexed,2);assert.notEqual(removed.id,done.id);
   assert.deepEqual(search('oldcomet'),[]);
-  assert.equal(refresh().id,removed.id);
+  const replay=refresh();assert.equal(replay.processed,0);assert.equal(replay.id,removed.id);
 }));
