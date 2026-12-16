@@ -1242,13 +1242,25 @@ final class Model: ObservableObject {
         let recorded = reply["recorded"] as? Int ?? 0
         let synced = reply["synced"] as? Bool ?? false
         let remaining = reply["remainingBehind"] as? Int ?? 0
-        if recorded > 0 {
-          await loadIndexes()
+        let text = reply["contents"] as? [String: Any]
+        let processed = text?["processed"] as? Int ?? 0
+        if recorded > 0 { await loadIndexes() }
+        if target == scope && !indexing && (recorded > 0 || processed > 0) {
+          onQueryChange(query, preserveSelection: true, force: true)
+        }
+        if let failure = text?["error"] as? String {
+          if !silent { errorMessage = "Document refresh failed: \(failure)" }
+        } else if (text?["pending"] as? Int ?? 0) > 0 {
+          if !silent { showToast("Document refresh incomplete. Run Smart Catch-Up again to continue.") }
+        } else if recorded > 0 {
           if !silent {
             if synced { showToast("Synced \(recorded) recent paths in \(target.label)") }
             else { showToast("Recorded \(recorded) paths (\(remaining) pending sync)") }
           }
-          if selectedRows.count <= 1 && !searching { refreshResults() }
+        } else if processed > 0 && !(reply["remainingRoots"] as? [String] ?? []).isEmpty {
+          if !silent { showToast("Documents checked · Folder sync continues on the next sync") }
+        } else if processed > 0 {
+          if !silent { showToast("Checked \(processed) documents in \(target.label)") }
         } else if !silent {
           showToast("\(target.label) is up to date")
         }
@@ -1259,13 +1271,19 @@ final class Model: ObservableObject {
   }
 
   func refreshScope(_ target: FEScope) {
-    guard !indexing else { return }
+    guard !indexing, !backgroundSyncing else { return }
     let isCustomFolder = !FEScope.allCases.contains(target) && target.rawValue != "everything"
     if isCustomFolder, let paths = scopeInfos[target.rawValue]?.paths.filter({ $0 != "/" && FileManager.default.fileExists(atPath: $0) }), !paths.isEmpty {
       indexing = true; errorMessage = nil; indexProgress = nil; indexingTarget = target.label
       indexingStatus = "Smart refreshing \(target.label)…"
       enrichmentTask = Task {
-        defer { finishIndexing() }
+        var refresh = false
+        defer {
+          finishIndexing()
+          if refresh && !Task.isCancelled && target == scope {
+            onQueryChange(query, preserveSelection: true, force: true)
+          }
+        }
         do {
           let out = try await runTool(["extend"] + paths + ["--index", target.rawValue, "--json"])
           let reply = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any]
@@ -1273,8 +1291,19 @@ final class Model: ObservableObject {
           let updated = reply?["updated"] as? Int ?? 0
           let removed = reply?["removed"] as? Int ?? 0
           await loadIndexes()
-          showToast("Refreshed \(target.label): +\(added) · \(updated) updated · \(removed) pruned")
-          refreshResults()
+          refresh = true
+          try Task.checkCancellation()
+          let args = ["--index", target.rawValue, "--json"]
+          let status = try await runTool(["content", "status"] + args)
+          let cache = try JSONSerialization.jsonObject(with: Data(status.utf8)) as? [String: Any]
+          var summary = "Refreshed \(target.label): +\(added) · \(updated) updated · \(removed) pruned"
+          if cache?["exists"] as? Bool == true {
+            try Task.checkCancellation()
+            let out = try await runTool(["content", "refresh", "--max-files", "500", "--seconds", "20"] + args)
+            let text = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any]
+            if (text?["pending"] as? Int ?? 0) > 0 { summary += " · Document refresh incomplete. Refresh again to continue." }
+          }
+          if !Task.isCancelled { showToast(summary) }
         } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
       }
       return
