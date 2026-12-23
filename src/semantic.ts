@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "fs";
 import * as path from "path";
 import { acquireLock, validateName } from "./catalog";
-import { INDEX_DIR, indexPathFor, ParsedQuery, parseQuery, matchesSize, compareSearchProperties } from "./engine";
+import { INDEX_DIR, indexPathFor, ParsedQuery, parseQuery, matchesSize, compareSearchProperties, dmCutoff } from "./engine";
 import { mediaPath } from "./media";
 import { MODEL_ID, SemanticWorker, semanticStatus } from "./semantic-worker";
 import { soundPlan } from "./smart-query";
@@ -37,7 +37,7 @@ function candidates(index: string, pq: ParsedQuery, onlyPaths?: string[]): { row
     const constraints = pq.constraints.map(c => ({ re: new RegExp(c.pattern, "i"), negate: c.negate }));
     rows = rows.filter(r => constraints.every(c => c.re.test(r.path) !== c.negate) && pq.fuzzy.every(t => t.replace(/^'/, "").split("|").some(w => r.path.toLowerCase().includes(w.toLowerCase()))));
     if (pq.sizeFilter) rows = rows.filter(r => matchesSize(r.size,pq.sizeFilter));
-    if (pq.dmFilter) rows = rows.filter(r => Date.now() - r.mtime < pq.dmFilter.days * 86400000);
+    if (pq.dmFilter) rows = rows.filter(r => r.mtime > dmCutoff(pq.dmFilter!));
     if (rows.length > 100000) throw new Error("Sound scope exceeds 100000 candidates; select a smaller folder or duration range");
     const metadataUnknown = rows.filter(r => pq.mediaFilters.some(f => r[f.field] == null)).length;
     rows = rows.filter(r => pq.mediaFilters.every(f => r[f.field] != null && (f.op === "<" ? r[f.field] < f.value : f.op === ">" ? r[f.field] > f.value : f.op === "<=" ? r[f.field] <= f.value : f.op === ">=" ? r[f.field] >= f.value : r[f.field] === f.value)));
@@ -49,7 +49,9 @@ export async function indexSounds(index: string, query: string, maxFiles: number
   if (!Number.isInteger(maxFiles) || maxFiles < 1 || maxFiles > 10000 || seconds < 1 || seconds > 300) throw new Error("Invalid sound indexing budget");
   const deadline = performance.now() + seconds * 1000;
   if (!semanticStatus().ready) throw new Error("Run fe semantic setup first");
-  const pq = parseQuery(query), { rows: paths, stamp } = candidates(index, pq, onlyPaths);
+  const pq = parseQuery(query);
+  if(pq.dcFilter)throw new Error('dc: is unavailable for sound indexing');
+  const {rows:paths,stamp}=candidates(index,pq,onlyPaths);
   const aliases: [string, string][] = [], unique = new Map<string, any>();
   for (const row of paths) {
     try { const canonical = fs.realpathSync(row.path); aliases.push([row.path, canonical]); if (!unique.has(canonical)) unique.set(canonical, { ...row, path: canonical }); }

@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import {cachedFileProperties,searchIndexPath,syncSearch} from './path-search';
+import {readCreatedMs} from './creation-time';
 import { spawn, execFile } from "child_process";
 import { promisify } from "util";
 import { createInterface } from "readline";
@@ -35,8 +36,11 @@ const helper = () => process.env.FE_EVENTS_HELPER || (process.platform === "linu
 type Event = { path: string; flags: number; scopes?:string[] };
 
 const DRAIN_BUDGET_MS=300,DRAIN_INTERVAL_MS=250;
+const SYSTEM_TEMP_PREFIXES=['/private/var/folders/','/var/folders/','/private/tmp/','/tmp/'];
+const isSystemTempForScope=(p:string,roots:string[])=>
+  SYSTEM_TEMP_PREFIXES.some(prefix=>p.startsWith(prefix)&&!roots.some(r=>r===prefix.slice(0,-1)||r.startsWith(prefix)));
 type Scheduled={ready:(root:string)=>void;stage:(label:string)=>void};
-export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>boolean=()=>true,scheduled?:Scheduled) {
+export async function startLive(names?: string[], delay = 300,canSyncSearch:(()=>boolean)|false=()=>true,scheduled?:Scheduled) {
   fs.mkdirSync(INDEX_DIR,{recursive:true,mode:0o700});
   if (process.platform !== "darwin" && process.platform !== "linux") throw new Error("Live updates need macOS or Linux");
   const binary = helper(); if (!binary) throw new Error(process.platform === "linux" ? "Live updates need the fe-events helper from the find-everything-app package. Without it, refresh with: fe index --index NAME" : "macOS fe-events helper is required for persistent incremental indexing");
@@ -45,11 +49,10 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
   let db:Database;
   try{
     db=openLive();
-    if(!scheduled)db.query("UPDATE jobs SET failures=0,retryAt=0 WHERE failures>0").run();
     initDirectoryRetries(db);
   }catch(e){release();throw e;}
   let draining = false;
-  let stopped = false, running = false, timer: ReturnType<typeof setTimeout> | undefined, jobsTimer: ReturnType<typeof setTimeout>;
+  let stopped = false, running = false, timer: ReturnType<typeof setTimeout> | undefined, jobsTimer: ReturnType<typeof setTimeout> | undefined;
   let child: ReturnType<typeof spawn>, lines: ReturnType<typeof createInterface>;
   let scopeList: ReturnType<typeof indexStatus> = [];
   const siblings = new Map<string,Set<string>>();
@@ -91,40 +94,65 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
     },wait);
   }
   // Repairs can enqueue a watermark through another connection while this watcher
-  // is idle. A primary-key probe for each configured scope needs no journal write.
+  // is idle. Schedule only when pending retries exist, at their earliest due time.
   let recovering=false;
   let recoveryIndex=0;
-  const retryTimer=setInterval(()=>{
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  function scheduleRetry(){
+    clearTimeout(retryTimer);retryTimer=undefined;
     if(scheduled||stopped||recovering||!scopeList.length)return;
-    const scopes=scopeList;
-    for(let n=0;n<scopes.length;n++){
-      const scope=scopes[recoveryIndex++%scopes.length];
-      if(!db.query('SELECT 1 FROM directory_retries WHERE scope=? AND retryAt<=? LIMIT 1').get(scope.name,Date.now()))continue;
-      recovering=true;
-      void recoverDirectory(db,scope).catch(e=>console.error('fe: directory recovery: '+String(e.message).slice(0,200))).finally(()=>{
-        recovering=false;overlayCounts.clear();
-        if(stopped&&!running){db.close();release();}
-      });
-      break;
-    }
-  },1000);
-  retryTimer.unref();
-  // A prepared lookup that trails the journal catches up in short, bounded slices. One unbounded sync
-  // would hold this process (and every query) for as long as the backlog is long.
-  const drainTimer=setInterval(()=>{
-    if(scheduled||stopped||draining||!canSyncSearch())return;
-    draining=true;
-    try{for(const scope of scopeList)if(scope.exists&&syncSearch(scope.name,false,DRAIN_BUDGET_MS))break;}
-    catch(e){console.error(`fe: lookup catch-up paused: ${String(e.message).slice(0,200)}`);}
-    finally{draining=false;}
-  },DRAIN_INTERVAL_MS);
-  drainTimer.unref();
+    try{
+      const placeholders=scopeList.map(()=>'?').join(',');
+      const row=db.query(`SELECT min(max(r.retryAt,coalesce(t.retryAt,0))) AS due FROM directory_retries r LEFT JOIN directory_retry_providers t ON t.scope=r.scope AND t.provider=r.provider WHERE r.scope IN (${placeholders})`).get(...scopeList.map(s=>s.name)) as {due:number|null}|null;
+      if(row?.due===null||row?.due===undefined)return;
+      const wait=Math.max(200,Math.min(60_000,row.due-Date.now()));
+      retryTimer=setTimeout(()=>{
+        retryTimer=undefined;
+        if(scheduled||stopped||recovering||!scopeList.length)return;
+        const scopes=scopeList;
+        for(let n=0;n<scopes.length;n++){
+          const scope=scopes[recoveryIndex++%scopes.length];
+          if(!db.query('SELECT 1 FROM directory_retries WHERE scope=? AND retryAt<=? LIMIT 1').get(scope.name,Date.now()))continue;
+          recovering=true;
+          void recoverDirectory(db,scope).catch(e=>console.error('fe: directory recovery: '+String(e.message).slice(0,200))).finally(()=>{
+            recovering=false;overlayCounts.clear();
+            if(stopped&&!running){db.close();release();}
+            else scheduleRetry();
+          });
+          return;
+        }
+        scheduleRetry();
+      },wait);
+      retryTimer.unref();
+    }catch(e){console.error('fe: directory retry schedule: '+String((e as Error).message).slice(0,200));}
+  }
+  // A prepared lookup that trails the journal catches up in short, bounded slices.
+  // Only schedule a follow-up slice while backlog work actually remains.
+  function scheduleDrain(wait=DRAIN_INTERVAL_MS){
+    if(!canSyncSearch||scheduled||stopped||drainTimer)return;
+    drainTimer=setTimeout(()=>{
+      drainTimer=undefined;
+      if(!canSyncSearch||scheduled||stopped||draining)return;
+      if(!canSyncSearch()){scheduleDrain(DRAIN_INTERVAL_MS);return;}
+      draining=true;
+      let more=false;
+      try{for(const scope of scopeList)if(scope.exists&&syncSearch(scope.name,false,DRAIN_BUDGET_MS)){more=true;break;}}
+      catch(e){console.error(`fe: lookup catch-up paused: ${String((e as Error).message).slice(0,200)}`);}
+      finally{draining=false;}
+      if(more)scheduleDrain(DRAIN_INTERVAL_MS);
+    },wait);
+    drainTimer.unref();
+  }
   const discovery=setInterval(()=>{
     if(scheduled||stopped)return;
     try{
-      for(const scope of scopeList)if(db.query('SELECT 1 FROM merge_queue WHERE scope=?').get(scope.name))mergeScopes.add(scope.name);
+      for(const row of db.query('SELECT scope FROM merge_queue').all() as {scope:string}[]){
+        if(scopeList.some(s=>s.name===row.scope))mergeScopes.add(row.scope);
+      }
       scheduleMerge();
-    }catch(e){console.error('fe: could not read pending live merges: '+String(e.message).slice(0,300));}
+      if(!retryTimer&&!recovering&&scopeList.length)scheduleRetry();
+    }catch(e){console.error('fe: could not read pending live merges: '+String((e as Error).message).slice(0,300));}
   },5000);discovery.unref();
   const markMerge=(name:string,revision:number)=>{
     db.query('INSERT OR IGNORE INTO merge_queue VALUES (?,?)').run(name,revision);
@@ -142,10 +170,21 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
     }
   }
   const queue = new Map<string, { uuid?: string; cursor?: string; gap?: string; events: Map<string,Event> }>();
-  const stop = () => { if (stopped) return; stopped = true; clearTimeout(timer); clearTimeout(jobsTimer); clearTimeout(maintenance); clearTimeout(relief); clearInterval(discovery); clearInterval(retryTimer); clearInterval(drainTimer); child?.kill("SIGKILL"); lines?.close(); catalogWatch?.close(); indexWatch?.close(); if (!running&&!recovering) { db.close(); release(); } };
+  const stop = () => { if (stopped) return; stopped = true; clearTimeout(timer); clearTimeout(jobsTimer); clearTimeout(maintenance); clearTimeout(relief); clearInterval(discovery); clearTimeout(retryTimer); clearTimeout(drainTimer); child?.kill("SIGKILL"); lines?.close(); catalogWatch?.close(); indexWatch?.close(); if (!running&&!recovering) { db.close(); release(); } };
   process.once("exit",stop);
   let catalogWatch: fs.FSWatcher, indexWatch: fs.FSWatcher;
   const problem = (name: string, text: string) => db.query("UPDATE scopes SET problem=? WHERE name=? AND (problem IS NULL OR problem<>?)").run(text,name,text);
+  function scheduleJobs(fallbackMs?:number){
+    clearTimeout(jobsTimer);jobsTimer=undefined;
+    if(scheduled||stopped||running)return;
+    try{
+      const row=db.query("SELECT min(retryAt) AS next FROM jobs WHERE failures<3").get() as {next:number|null}|null;
+      if(row?.next===null||row?.next===undefined)return;
+      const wait=Math.max(fallbackMs??1000,Math.min(60_000,row.next-Date.now()));
+      jobsTimer=setTimeout(()=>void jobs(),wait);
+      jobsTimer.unref();
+    }catch{/* ignore during shutdown */}
+  }
   async function jobs() {
     if (scheduled || stopped || running) return;
     running = true;
@@ -154,20 +193,26 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
       for (const scope of new Set(rows.map(r => r.scope))) {
         const paths = rows.filter(r => r.scope === scope).map(r => r.path);
         const cloud=path.join(HOME,'Library','CloudStorage');
-        for(let i=paths.length-1;i>=0;i--)if(under(paths[i],cloud)){
-          db.query('DELETE FROM jobs WHERE scope=? AND path=?').run(scope,paths[i]);
-          paths.splice(i,1);
+        const scopeObj=scopeList.find(s=>s.name===scope);
+        const hasMediaDb=fs.existsSync(mediaPath(scope));
+        for(let i=paths.length-1;i>=0;i--){
+          const p=paths[i];
+          if(under(p,cloud)||(scopeObj&&isSystemTempForScope(p,scopeObj.paths))||(!hasMediaDb&&!fs.existsSync(p))){
+            db.query('DELETE FROM jobs WHERE scope=? AND path=?').run(scope,p);
+            paths.splice(i,1);
+          }
         }
-        if(!paths.length)continue;
-        try {
-          const r = await repairMedia(scope,8,4,paths);
-          const sounds = !r.pending ? await refreshSounds(scope,paths) : undefined;
-          if (!r.pending && !sounds?.pending) db.transaction(() => { for (const p of paths) db.query("DELETE FROM jobs WHERE scope=? AND path=?").run(scope,p); })();
-        } catch (e) {
-          db.transaction(() => { for(const p of paths) db.query("UPDATE jobs SET failures=failures+1,retryAt=? WHERE scope=? AND path=?").run(Date.now()+30000,scope,p); })();
-          problem(scope, `Metadata update pending: ${e.message}`);
+        if(paths.length){
+          try {
+            const r = await repairMedia(scope,8,4,paths);
+            const sounds = !r.pending ? await refreshSounds(scope,paths) : undefined;
+            if (!r.pending && !sounds?.pending) db.transaction(() => { for (const p of paths) db.query("DELETE FROM jobs WHERE scope=? AND path=?").run(scope,p); })();
+          } catch (e) {
+            db.transaction(() => { for(const p of paths) db.query("UPDATE jobs SET failures=failures+1,retryAt=? WHERE scope=? AND path=?").run(Date.now()+30000,scope,p); })();
+            problem(scope, `Metadata update pending: ${e.message}`);
+          }
         }
-        if (!db.query("SELECT 1 FROM jobs WHERE scope=? LIMIT 1").get(scope)) db.query("UPDATE scopes SET problem=NULL WHERE name=? AND problem LIKE 'Metadata update pending:%'").run(scope);
+        if (!db.query("SELECT 1 FROM jobs WHERE scope=? AND failures<3 LIMIT 1").get(scope)) db.query("UPDATE scopes SET problem=NULL WHERE name=? AND problem LIKE 'Metadata update pending:%'").run(scope);
       }
     } finally {
       running = false;
@@ -175,7 +220,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
       else {
         scheduleFlush();
         releaseIdleMemory();
-        if (db.query("SELECT 1 FROM jobs WHERE failures<3 LIMIT 1").get()) jobsTimer = setTimeout(() => void jobs(),1000);
+        scheduleJobs(1000);
       }
     }
   }
@@ -305,9 +350,13 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
             let stat: fs.Stats | undefined;
             try { stat = fs.lstatSync(p); } catch (e) { if (e.code !== "ENOENT" && e.code !== "ENOTDIR") { gap = `Cannot read changed path: ${e.code}`; continue; } }
             if (!stat) { changes.set(p,{present:0,tree:flags & 131072 ? 1 : 0}); continue; }
-            if(propertyChange&&!(flags & (256|512|2048))){
-              try {const old=cachedFileProperties(scope.name,p);const current=stat.isSymbolicLink()?fs.statSync(p):stat;if(old?.size===current.size&&old?.mtime===current.mtimeMs&&old?.dir===Number(current.isDirectory()))continue;}
-              catch(e){gap=`File property cache pending: ${String(e.message).slice(0,300)}`;}
+            let trackCreation=false;
+            if(propertyChange&&!membership){
+              try {
+                const old=cachedFileProperties(scope.name,p,true),current=stat.isSymbolicLink()?fs.statSync(p):stat;
+                trackCreation=old?.createdMs!==undefined;
+                if(old?.size===current.size&&old.mtime===current.mtimeMs&&old.dir===Number(current.isDirectory())&&(!trackCreation||old.createdMs===readCreatedMs(p)))continue;
+              }catch(e){gap=`File property cache pending: ${String(e.message).slice(0,300)}`;}
             }
             if (!stat.isDirectory() && !media && !propertyChange && alreadyPresent(scope.name,p)) continue;
             let included=false;
@@ -316,7 +365,10 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
               try {fs.lstatSync(p);} catch(e) {if(e.code==='ENOENT'||e.code==='ENOTDIR')changes.set(p,{present:0,tree:stat.isDirectory()?1:0});else gap=`Cannot confirm changed path: ${e.code}`;}
               continue;
             }
-            if (stat.isDirectory() && !(flags & (256|2048))) continue;
+            if (stat.isDirectory() && !(flags & (256|2048))) {
+              if(trackCreation)changes.set(p,{present:1,tree:0});
+              continue;
+            }
             if (stat.isDirectory() && scope.paths.includes(p)) { gap="Root directory replaced; explicit reconciliation required"; continue; }
             changes.set(p,{present:1,tree:0});
             if (stat.isDirectory()) {
@@ -356,7 +408,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
               db.query(`INSERT INTO ${table} VALUES (?,?,?,?,?) ON CONFLICT(scope,path) DO UPDATE SET present=excluded.present,tree=excluded.tree,revision=excluded.revision`).run(scope.name,p,c.present,c.tree,revision);
               if(table==='merged_changes'&&(c.tree||old?.tree))db.query('INSERT INTO tree_barriers VALUES (?,?,?) ON CONFLICT(scope,path) DO UPDATE SET revision=max(revision,excluded.revision)').run(scope.name,p,c.tree?revision:old.revision);
               if(table==='changes'&&!hot&&count!==undefined)count++;
-              if (!scheduled && !under(p,path.join(HOME,'Library','CloudStorage')) && fs.existsSync(mediaPath(scope.name))) {
+              if (!scheduled && !under(p,path.join(HOME,'Library','CloudStorage')) && !isSystemTempForScope(p,scope.paths) && fs.existsSync(mediaPath(scope.name))) {
                 if (c.tree && !c.present) {
                   const media = new Database(mediaPath(scope.name),{readonly:true});
                   const prefix=p.replace(/\/$/,'')+'/';
@@ -383,10 +435,11 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
         if (savedCursor) cursorSavedAt.set(root,now);
         for (const {scope,changes} of staged) {
           if (changes.size) {
-            try {if(canSyncSearch())syncSearch(scope.name,false,DRAIN_BUDGET_MS);}catch(e){console.error(`fe: fast lookup will catch up on query: ${String(e.message).slice(0,300)}`);}
+            try {if(canSyncSearch&&canSyncSearch()&&syncSearch(scope.name,false,DRAIN_BUDGET_MS))scheduleDrain();}catch(e){console.error(`fe: fast lookup will catch up on query: ${String(e.message).slice(0,300)}`);}
             console.error(`fe: refreshed ${scope.name} incrementally (${changes.size} paths)`);
           }
         }
+        if(staged.some(s=>s.retries.size))scheduleRetry();
       }
     } catch (e) { overlayCounts.clear();
       // Keep the uncommitted packet ahead of a newer cursor for the same root.
@@ -408,10 +461,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
       if (stopped) { if(!recovering){db.close();release();} }
       else {
         // Give pending metadata work a turn before a continuous stream starts the next flush.
-        if(!scheduled){
-          clearTimeout(jobsTimer);
-          jobsTimer = setTimeout(() => void jobs(),delay);
-        }
+        if(!scheduled)scheduleJobs(delay);
         scheduleFlush();
         releaseIdleMemory();
       }
@@ -506,7 +556,7 @@ export async function startLive(names?: string[], delay = 300,canSyncSearch:()=>
         scheduleFlush();
       } catch (e) { for (const s of scopeList) problem(s.name,e.message); }
     });
-    if(!scheduled)jobsTimer = setTimeout(() => void jobs(),delay);
+    if(!scheduled){scheduleJobs(delay);scheduleRetry();scheduleDrain(0);}
   }
   let configTimer: ReturnType<typeof setTimeout>;
   const reconfigure = () => { clearTimeout(configTimer); configTimer=setTimeout(() => { if (running) { reconfigure(); return; } try { configure(); } catch(e) { for(const s of scopeList) problem(s.name,e.message); } },500); };

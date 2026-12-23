@@ -13,7 +13,10 @@ struct SearchInput: NSViewRepresentable {
     field.isEditable=true;field.isSelectable=true;field.focusRingType = .none
     field.font = .systemFont(ofSize:Self.fontSize);field.delegate=context.coordinator
     field.usesSingleLineMode = true; field.cell?.isScrollable = true
+    // Search expressions aren't prose. Don't load Writing Tools on the first edit.
+    if #available(macOS 15.2,*) {field.allowsWritingTools=false}
     field.setAccessibilityLabel("Search files and folders")
+    field.setAccessibilityIdentifier("fe.search")
     field.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
     m.focusSearchField = { [weak field,weak model=m] selectAll in
       guard let field,let model else {return}
@@ -30,14 +33,22 @@ struct SearchInput: NSViewRepresentable {
   }
   func updateNSView(_ field:NSTextField,context:Context) {
     field.textColor=NSColor(color)
-    if field.stringValue != m.query {field.stringValue=m.query}
+    if field.stringValue != m.query {
+      field.stringValue=m.query
+      if let editor=field.currentEditor() as? NSTextView,editor.string != m.query {
+        editor.string=m.query;editor.setSelectedRange(NSRange(location:editor.string.utf16.count,length:0))
+      }
+    }
   }
   @MainActor final class Coordinator:NSObject,NSTextFieldDelegate {
     let model:Model
     init(_ model:Model){self.model=model}
     func controlTextDidBeginEditing(_ notification:Notification) {model.inputFocus = .search}
     func controlTextDidChange(_ notification:Notification) {
-      if let field=notification.object as? NSTextField,model.query != field.stringValue {model.query=field.stringValue}
+      guard let field=notification.object as? NSTextField,model.query != field.stringValue else {return}
+      model.query=field.stringValue
+      // Start before SwiftUI renders this edit. The request gate coalesces its onChange.
+      model.onQueryChange(model.query)
     }
   }
 }

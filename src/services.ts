@@ -11,7 +11,7 @@ import { liveRevisionFor, liveStatus } from "./delta";
 import { startLiveProcess } from "./live-process";
 import {defaultIndex} from './catalog';
 import {favoritesFile} from './file-filters';
-import { searchPrepared, searchStreaming, syncSearch, overlayPending, pendingFilenamePage, canReadPendingLiteral, exactPendingLiteral, searchIndexPath,prepareSearch,indexProperties,preparedRevision } from './path-search';
+import { localPropertyQuery, searchPrepared, searchBuilding, LOOKUP_FALLBACK_MIN_BYTES, searchStreaming, syncSearch, overlayPending, pendingFilenamePage, canReadPendingLiteral, exactPendingLiteral, searchIndexPath,prepareSearch,indexProperties,preparedRevision } from './path-search';
 import {SearchProcess,SearchWork,searchedCacheKey} from './search-process';
 import {SearchCache,preparedFileStamp} from './search-cache';
 import {learnedSelections,learningFile} from './search-learning';
@@ -25,9 +25,9 @@ import {searchMeaning,meaningPath} from './instantfind';
 import {instantEncoder} from './instantfind-worker';
 
 const FINAL_SYNC_BUDGET_MS=Number(process.env.FE_FINAL_SYNC_BUDGET_MS)>0?Number(process.env.FE_FINAL_SYNC_BUDGET_MS):3000;
-export const VERSION = "0.3.63";
+export const VERSION = "0.3.64";
 function broadNewest(pq:ReturnType<typeof parseQuery>){
-  return pq.sort==='new'&&!pq.fuzzy.length&&!pq.constraints.length&&!pq.sizeFilter&&!pq.dmFilter&&pq.favorites===undefined&&!pq.omit?.length&&
+  return pq.sort==='new'&&!pq.fuzzy.length&&!pq.constraints.length&&!pq.sizeFilter&&!pq.dmFilter&&!pq.dcFilter&&pq.favorites===undefined&&!pq.omit?.length&&
     pq.content===undefined&&pq.meaning===undefined&&!pq.semantic&&!pq.mediaFilters.length;
 }
 function learningStamp(){try{const s=fs.statSync(learningFile());return `${s.mtimeMs}:${s.size}:${Math.floor(Date.now()/3600000)}`;}catch(e){if(e.code==='ENOENT')return 'none';throw e;}}
@@ -39,9 +39,9 @@ export function presentSearch(result:any,index:string) {
   const live = liveStatus(index);
   const info=indexStatus().find(i=>i.name===index),configurationChanged=info?.configurationChanged ?? false,provenanceWarnings=info?.provenanceWarnings ?? [];
   const healthy = live.watching && !live.problem && !configurationChanged;
-  const applied=['sqlite-trigram','sqlite-journal'].includes(result.engine)?String(result.snapshotId).match(/^[^:]+:[^:]+:(\d+):/)?.[1]:undefined;
+  const applied=['sqlite-trigram','sqlite-journal'].includes(result.engine)&&!result.previous?String(result.snapshotId).match(/^[^:]+:[^:]+:(\d+):/)?.[1]:undefined;
   const pending=applied!==undefined&&Number(applied)<live.revision;
-  return {...result,live,stale:pending?true:healthy ? false : result.stale,complete:result.complete && !pending && !live.problem && !configurationChanged && !provenanceWarnings.length,
+  return {...result,live,stale:pending||result.previous?true:healthy ? false : result.stale,complete:result.complete && !pending && !live.problem && !configurationChanged && !provenanceWarnings.length,
     warnings:[...result.warnings.filter((w:string) => !healthy || !w.startsWith("Path snapshot is old")),...(pending?['Live changes are pending; results show the last committed snapshot.']:[]),...(live.problem ? [live.problem] : []),...(configurationChanged ? [`Index settings changed; searching the existing snapshot. Reconcile explicitly with fe index --index ${index}.`] : []),...provenanceWarnings]};
 }
 
@@ -59,6 +59,8 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
   if (!Number.isInteger(offset) || offset < 0 || offset > 100000000) throw new Error("Offset must be an integer from 0 to 100000000");
   const normalizedQuery = normalizeQuery(query);
   const parsed = parseQuery(normalizedQuery);
+  if(parsed.dcFilter&&(parsed.meaning!==undefined||parsed.content!==undefined||parsed.semantic||parsed.mediaFilters.length||parsed.match==='contents'&&bodyTermGroups(parsed).length))
+    throw new Error('dc: is available only for indexed filename searches; use match:names instead of content, meaning or media filters');
   const filename=verifyFilename&&!preview?filenameNeedle(parsed):undefined;
   const learningWarnings:string[]=[];
   if(!parsed.semantic&&!parsed.meaning&&(parsed.smart&&!parsed.sort||parsed.sort==='relevance')&&parsed.learning!==false){try{parsed.learned=learnedSelections(learningContext(parsed),index,Math.floor(Date.now()/3600000)*3600000);}catch(e){learningWarnings.push(`Local learning unavailable: ${String(e.message).slice(0,200)}`);}}
@@ -93,12 +95,12 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
       catch(e){learningWarnings.push(`Recent metadata check unavailable: ${String(e.message).slice(0,160)}`);}
       recent??={rows:[],removed:[],spotlight:0,fallback:0};
     }
-    let prepared:ReturnType<typeof searchPrepared>,pendingPage:ReturnType<typeof syncSearch>,acceleratorProblem:string|undefined;
+    let prepared:ReturnType<typeof searchPrepared>,partial:ReturnType<typeof searchBuilding>,pendingPage:ReturnType<typeof syncSearch>,acceleratorProblem:string|undefined;
     // A live writer can hold the accelerator for a moment. Retrying a lock beats
     // every fallback: the complete snapshot means reading the whole index file.
     for (let attempt=0;;attempt++) {
       try {const selective=!filename&&!preview&&canReadPendingLiteral(parsed,offset);
-        const interactive=(preview&&offset===0)||selective,pending=synchronize&&!(verifyFilename&&broadNewest(parsed))?syncSearch(index,interactive,interactive?0:FINAL_SYNC_BUDGET_MS):undefined;
+        const interactive=(preview&&offset===0)||selective,pending=synchronize&&!(verifyFilename&&broadNewest(parsed))?syncSearch(index,interactive,interactive?0:FINAL_SYNC_BUDGET_MS,preview):undefined;
         pendingPage=pending;
         let page=pending&&(preview?pendingFilenamePage(index,parsed,limit,offset,pending):selective?exactPendingLiteral(index,parsed,limit,pending):undefined);
         if(preview&&pending&&page&&page.paths.length<limit&&canReadPendingLiteral(parsed,offset)){
@@ -109,19 +111,54 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
         // prepared lookup plus the verified recent journal while the background drain continues.
         const behind=pending;
         if(page)return {query,normalizedQuery,index,...page,snapshotId:page.snapshotId+':relevance-v1:'+learningStamp(),warnings:[...page.warnings,...learningWarnings],stale:page.engine==='sqlite-journal'?Date.now()-fs.statSync(indexPathFor(index)).mtimeMs>Number(opts.indexMaxAgeMinutes)*60000:true,elapsedMs:Math.round(performance.now()-started)};
-        prepared=searchPrepared(index,parsed,limit,offset,preview,recent);
-        if(behind&&prepared&&!preview)prepared=overlayPending(index,parsed,limit,offset,prepared,behind);
+        if(!(pending&&parsed.dcFilter))prepared=searchPrepared(index,parsed,limit,offset,preview,recent);
+        if(behind&&prepared&&!preview&&!parsed.dcFilter)prepared=overlayPending(index,parsed,limit,offset,prepared,behind);
         acceleratorProblem=undefined;break;}
       catch(e){
         acceleratorProblem=`Fast lookup is unavailable; using the complete saved snapshot: ${String(e.message).slice(0,300)}`;
-        if(attempt>=1||!/SQLITE_BUSY|SQLITE_CANTOPEN|database (table )?is locked|unable to open database file/i.test(String(e.message)))break;
+        const retryable=/SQLITE_BUSY|SQLITE_CANTOPEN|database (table )?is locked|unable to open database file/i.test(String(e.message));
+        if(parsed.dcFilter&&!retryable)throw e;
+        if(preview||attempt>=1||!retryable)break;
         await new Promise<void>(r=>setTimeout(r,200));
       }
     }
-    if(!prepared&&normalizedQuery.trim()&&offset>100000)throw new Error(`Prepare fast lookup before requesting deeper pages: fe prepare --index ${index}`);
-    let result:any=prepared ?? (!normalizedQuery.trim() ? await browse(index,limit,offset) : await searchStreaming(index,parsed,limit,offset));
+    // A rescan publishes a new path snapshot before its lookup is ready. On a large
+    // scope, answer from the previous finished lookup instead of reading the whole file.
+    if(parsed.dcFilter){
+      if(acceleratorProblem)throw new Error('Creation-date lookup is temporarily unavailable. Retry the search.');
+      if(pendingPage||prepared&&liveRevisionFor(index)>Number(prepared.snapshotId.split(':')[2])){
+        if(preview)return {query,normalizedQuery,index,paths:[],offset,nextOffset:null,snapshotId:'unavailable:pending:creation',
+          snapshot:true,complete:false,provisional:true,lookupUnavailable:'catch-up',coverage:{matched:null,metadataUnknown:null},engine:'preview-unavailable',
+          warnings:['Creation dates are unavailable from this preview while recent changes are being applied.'],stale:true,elapsedMs:Math.round(performance.now()-started)};
+        throw new Error('Creation dates are unavailable until pending journal changes are applied. Retry after catch-up.');
+      }
+      if(!prepared)throw new Error(`dc: needs the current filename lookup; prepare it with fe prepare --index ${index}, then run fe properties --created --index ${index}`);
+    }
+    const large=fs.statSync(indexPathFor(index)).size>=LOOKUP_FALLBACK_MIN_BYTES;
+    const fallback=!prepared&&(preview||!!normalizedQuery.trim())&&large;
+    if(fallback){
+      try{prepared=searchPrepared(index,parsed,limit,offset,preview,recent,{previous:true});}
+      catch(e){acceleratorProblem??=`Previous lookup unavailable: ${String(e.message).slice(0,200)}`;}
+    }
+    // Without one, search what the lookup being prepared already holds.
+    if(fallback&&!prepared){
+      try{partial=searchBuilding(index,parsed,limit,offset,preview);}
+      catch(e){acceleratorProblem??=`Partial lookup unavailable: ${String(e.message).slice(0,200)}`;}
+    }
+    if(preview&&!prepared&&!partial&&(large||acceleratorProblem)){
+      const lookupUnavailable=acceleratorProblem?'busy':'prepare';
+      return {query,normalizedQuery,index,paths:[],offset,nextOffset:null,snapshotId:`unavailable:${lookupUnavailable}`,
+        snapshot:true,complete:false,coverage:{matched:null,metadataUnknown:null},engine:'preview-unavailable',lookupUnavailable,
+        warnings:[lookupUnavailable==='busy'?'Fast lookup is temporarily unavailable. Retry the search.':`Prepare fast lookup with fe prepare --index ${index}.`],
+        stale:true,elapsedMs:Math.round(performance.now()-started)};
+    }
+    const special=parsed.constraints.find(c=>c.special);
+    if(!prepared&&!partial&&special)throw new Error(`${special.special}: needs the prepared lookup; run fe prepare --index ${index}`);
+    if(!prepared&&!partial&&normalizedQuery.trim()&&offset>100000)throw new Error(`Prepare fast lookup before requesting deeper pages: fe prepare --index ${index}`);
+    let result:any=prepared ?? partial ?? (!normalizedQuery.trim() ? await browse(index,limit,offset) : await searchStreaming(index,parsed,limit,offset));
+    if(preview&&(result.partial||result.previous))result={...result,provisional:false,nextOffset:null,coverage:{...result.coverage,matched:null}};
     const matched=result.coverage.matched;
-    if(filename&&Number.isSafeInteger(matched)&&matched<=FILENAME_COHORT_LIMIT){
+    if(filename&&!result.previous&&!result.partial&&Number.isSafeInteger(matched)&&matched<=FILENAME_COHORT_LIMIT){
       try{
         let cohort=!offset&&result.paths.length===matched?result:undefined;
         if(!cohort&&prepared){
@@ -136,7 +173,7 @@ async function searchSnapshot(query: string, index: string, limit: number, optio
     const bodySnapshot=bodies?.paths.length?':contents:'+createHash('sha256').update(JSON.stringify(bodies.paths)).digest('hex').slice(0,16):'';
     return {query,normalizedQuery,index,...result,...(bodyQuery&&preview?{provisional:true}:{}),
       ...(bodies?.note?{complete:false}:{}),snapshotId:result.snapshotId+bodySnapshot+':relevance-v1:'+learningStamp(),
-      warnings:[...(bodies?.note?[bodies.note]:[]),...result.warnings,...learningWarnings,...(acceleratorProblem?[acceleratorProblem]:[])],stale,elapsedMs:Math.round(performance.now()-started)};
+      warnings:[...(bodies?.note?[bodies.note]:[]),...result.warnings,...learningWarnings,...(acceleratorProblem&&!result.previous&&!result.partial?[acceleratorProblem]:[])],stale:stale||!!result.previous,elapsedMs:Math.round(performance.now()-started)};
   }
 }
 
@@ -182,11 +219,11 @@ export function createApi(token: string, localSocket = false, warmSearch = true)
   const cacheContext=(work:SearchWork)=>{
     const parsed=parseQuery(normalizeQuery(work.query)),index=work.index;
     const regular=parsed.content===undefined&&parsed.meaning===undefined&&!parsed.semantic&&!parsed.mediaFilters.length;
-    const prepared=regular?preparedRevision(index):undefined,liveRevision=liveRevisionFor(index);
+    const prepared=regular?preparedRevision(index,work.phase==='preview'):undefined,liveRevision=liveRevisionFor(index);
     // Parsed structure shares only equivalent queries, retaining quoted spaces,
     // case and ordered terms. Each backend contributes its own dependencies.
     const dependencies=JSON.stringify([parsed,index,work.limit,work.offset,work.phase,
-      Math.floor(Date.now()/3600000),parsed.dmFilter?Math.floor(Date.now()/60000):0,
+      Math.floor(Date.now()/3600000),parsed.dmFilter||parsed.dcFilter?Math.floor(Date.now()/60000):0,
       effectiveOptions(index),fingerprint(indexPathFor(index)),
       parsed.mediaFilters.length||parsed.semantic?fingerprint(mediaPath(index)):null,
       parsed.content!==undefined||parsed.meaning!==undefined||parsed.match==='contents'&&!work.phase?fingerprint(contentPath(index)):null,
@@ -214,7 +251,7 @@ export function createApi(token: string, localSocket = false, warmSearch = true)
     const parsed=parseQuery(normalizedQuery);
     // Spotlight and per-file verification can change independently of our DB revisions.
     // Explicit content: verifies each hit even in preview, before a watcher or refresh updates the cache.
-    const onDemand=parsed.content!==undefined||!work.phase&&(!!filenameNeedle(parsed)||broadNewest(parsed)||parsed.match==='contents'&&!!bodyTermGroups(parsed).length);
+    const onDemand=localPropertyQuery(parsed)||parsed.content!==undefined||!work.phase&&(!!filenameNeedle(parsed)||broadNewest(parsed)||parsed.match==='contents'&&!!bodyTermGroups(parsed).length);
     const key=cacheContext(work).key,hit=onDemand?undefined:cache.get(key);
     if(hit)return {...presentSearch({...hit,query,normalizedQuery},index),elapsedMs:Math.round(performance.now()-started),cacheHit:true};
     const data = await reader.search(work,signal);
@@ -223,7 +260,7 @@ export function createApi(token: string, localSocket = false, warmSearch = true)
     // The child can synchronize before reading. Bind that returned snapshot to
     // the current key only when all non-snapshot dependencies stayed unchanged.
     const bound=data.engine==='sqlite-trigram'&&prepared&&prepared.live===current.liveRevision&&data[preparedFileStamp]===current.preparedStamp&&data.snapshotId.startsWith(`${prepared.source}:${prepared.live}:${prepared.properties}:`);
-    if(!onDemand&&data.engine!=='sqlite-journal'&&!data.snapshotId.includes(':pending:')&&!data.instantfind&&(bound&&searched&&JSON.parse(searched)[0]===current.dependencies||data.engine!=='sqlite-trigram'&&searched===current.key))cache.set(current.key,data);
+    if(!onDemand&&!data.lookupUnavailable&&!data.partial&&data.engine!=='sqlite-journal'&&!data.snapshotId.includes(':pending:')&&!data.instantfind&&(bound&&searched&&JSON.parse(searched)[0]===current.dependencies||data.engine!=='sqlite-trigram'&&searched===current.key))cache.set(current.key,data);
     return { ...presentSearch({...data,query,normalizedQuery},index), cacheHit: false };
   };
   const server = http.createServer(async (req, res) => {
@@ -363,7 +400,7 @@ export function mcpSession() {
             if(typeof args.index!=='string'||!fs.existsSync(indexPathFor(args.index)))throw new Error('Existing indexed scope required; create a snapshot explicitly with fe index');
             const seconds=args.seconds??10,maxFiles=args.maxFiles??1000;
             if(!Number.isInteger(seconds)||seconds<1||seconds>30||!Number.isInteger(maxFiles)||maxFiles<1||maxFiles>10000)throw new Error('Invalid preparation budget');
-            data=params.name==='prepare_index'?await prepareSearch(args.index,seconds):await indexProperties(args.index,maxFiles,seconds);
+            data=params.name==='prepare_index'?await prepareSearch(args.index,seconds,undefined,true):await indexProperties(args.index,maxFiles,seconds);
           }
           else { await rebuildIndex(args.index, {}); data = indexStatus().find(i => i.name === args.index); }
           result = { content: [{ type: "text", text: JSON.stringify(data) }] };

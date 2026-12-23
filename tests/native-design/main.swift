@@ -9,9 +9,9 @@ precondition(!SearchRecovery.needsPreparation("Index changed during search; rest
 precondition(SearchRecovery.shouldPrepare("Search exceeded 12 seconds",scope:"home",preparedAutomatically:["documents"]))
 precondition(!SearchRecovery.shouldPrepare("Search exceeded 12 seconds",scope:"home",preparedAutomatically:["home"]))
 let defaults=UserDefaults(suiteName:name)!
-precondition(SearchQueryOptions.setting("sort","big",in:"engine sort:name ext:ts")=="engine ext:ts sort:big")
+precondition(SearchQueryOptions.setting("sort","big",in:"engine sort:name ext:ts")=="sort:big engine ext:ts")
 precondition(SearchQueryOptions.setting("type",nil,in:"type:audio duration:<1s")=="duration:<1s")
-precondition(SearchQueryOptions.setting("sort","name",in:"\"literal sort:big\" (kurze Sounds)")=="\"literal sort:big\" (kurze Sounds) sort:name")
+precondition(SearchQueryOptions.setting("sort","name",in:"\"literal sort:big\" (kurze Sounds)")=="sort:name \"literal sort:big\" (kurze Sounds)")
 precondition(SearchQueryOptions.value("sort",in:"\"sort:big\" sort:name")=="name")
 let intent="(kurze düstere Lasersounds) name:\"alpha laser\" size:1m..10m modified:week sort:name-desc"
 precondition(SearchQueryOptions.replacingText("m",in:"old words in:\"/tmp/My Project\" ext:swift sort:name !generated")=="in:\"/tmp/My Project\" ext:swift sort:name !generated m")
@@ -98,10 +98,10 @@ let narrowed=SearchQueryOptions.restricting("laser ext:wav favorites:true in:/ol
 precondition(SearchQueryOptions.value("in",in:narrowed).map{SearchQueryOptions.unquoted($0)} == "/Project Sounds (copy)/")
 precondition(SearchQueryOptions.value("ext",in:narrowed)=="wav")
 precondition(SearchQueryOptions.value("favorites",in:narrowed)=="true")
-precondition(narrowed.hasPrefix("laser "))
+precondition(narrowed.hasPrefix("in:"))
 let rootQuery=SearchQueryOptions.restricting("(kurze düstere Lasersounds)",to:"/")
 precondition(SearchQueryOptions.unquoted(SearchQueryOptions.value("in",in:rootQuery))=="/")
-precondition(rootQuery.hasPrefix("(kurze düstere Lasersounds) "))
+precondition(rootQuery.hasSuffix(" (kurze düstere Lasersounds)"))
 precondition(SearchQueryOptions.tokens("  laser   ext:\"wave file\"  ").joined(separator:" ")=="laser ext:\"wave file\"")
 print("Folder narrowing: filter preservation, quoted names and root boundary pass")
 precondition(SearchQueryOptions.quoted("/Users/me/My Folder/")=="\"/Users/me/My Folder/\"")
@@ -143,3 +143,70 @@ precondition(SearchQueryOptions.value("case",in:modes)=="no" && SearchQueryOptio
 precondition(SearchQueryOptions.value("literal",in:modes)==SearchQueryOptions.value("literal",in:literalSearch))
 precondition(SearchQueryOptions.replacingText("next",in:"old case:no word:yes")=="case:no word:yes next")
 print("Literal punctuation and saved query options round-trip")
+
+precondition(InstalledApps.searchWords("type:app")==[])
+precondition(InstalledApps.searchWords("chat type:app")==["chat"])
+precondition(InstalledApps.searchWords("type:app size:>1g")==nil)
+precondition(InstalledApps.searchWords("type:doc")==nil && InstalledApps.searchWords("chat")==nil)
+let appDir=FileManager.default.temporaryDirectory.appendingPathComponent("fe-apps-\(UUID().uuidString)").path
+for item in ["Zed.app","ChatGPT.app","Utilities/Terminal.app","Utilities/Terminal.app/Contents/Inner.app",".Hidden.app","._ChatGPT.app","Notes.txt"] {
+  try! FileManager.default.createDirectory(atPath:(appDir as NSString).appendingPathComponent(item),withIntermediateDirectories:true)
+}
+try! FileManager.default.createSymbolicLink(atPath:(appDir as NSString).appendingPathComponent("Applications"),withDestinationPath:appDir)
+let apps=InstalledApps.list(roots:[appDir])
+precondition(Set(apps.map{($0 as NSString).lastPathComponent})==["Zed.app","ChatGPT.app","Terminal.app"],"\(apps)")
+let usedAt:[String:Date]=["Zed":Date(timeIntervalSince1970:200),"Terminal":Date(timeIntervalSince1970:100)]
+let byUse=InstalledApps.ranked(apps,words:[],lastUsed:{usedAt[InstalledApps.displayName($0)]})
+precondition(byUse.map(InstalledApps.displayName)==["Zed","Terminal","ChatGPT"])
+precondition(InstalledApps.ranked(apps,words:["CHAT"],lastUsed:{_ in nil}).map(InstalledApps.displayName)==["ChatGPT"])
+try? FileManager.default.removeItem(atPath:appDir)
+precondition(BrowsingDefaults.addingNewestSort("type:doc")=="type:doc sort:new")
+precondition(BrowsingDefaults.addingNewestSort("type:doc invoice")=="type:doc invoice")
+precondition(BrowsingDefaults.addingNewestSort("type:doc sort:big")=="type:doc sort:big")
+precondition(BrowsingDefaults.addingNewestSort("type:app")=="type:app")
+precondition(BrowsingDefaults.addingNewestSort("size:>100m")=="size:>100m")
+print("Apps filter: installed bundles only, recently used first; type filters without words list newest first")
+
+precondition(BrowsingDefaults.addingNewestSort("dm:today")=="dm:today sort:new")
+precondition(BrowsingDefaults.addingNewestSort("dm:>90d")=="dm:>90d")
+let docs=BrowseFilter("type:doc sort:new")!
+precondition(docs.matches(path:"/a/Report.PDF",usedAt:0,now:1) && !docs.matches(path:"/a/song.mp3",usedAt:0,now:1))
+precondition(BrowseFilter("type:image")!.matches(path:"/a/x.jpeg",usedAt:0,now:1) && BrowseFilter("type:image")!.matches(path:"/a/x.jpg",usedAt:0,now:1))
+let today=BrowseFilter("dm:today")!
+precondition(today.matches(path:"/a/b.txt",usedAt:1000,now:1000+3600) && !today.matches(path:"/a/b.txt",usedAt:0,now:2*86400))
+precondition(BrowseFilter("invoice type:doc")==nil && BrowseFilter("sort:new")==nil && BrowseFilter("dm:>90d")==nil && BrowseFilter("size:>1g")==nil)
+print("Browse filters: recent files per type/date; Today lists newest first")
+let arranged=QuickFilterChip.arranged(order:["doc","recent"],hidden:["Apps"]).map(\.id)
+precondition(arranged.prefix(2)==["doc","recent"] && !arranged.contains("app") && arranged.count==QuickFilterChip.all.count-1)
+precondition(QuickFilterChip.moving("today",by:-1,order:[],hidden:[]).prefix(2)==["today","recent"])
+print("Filter bar: user order, hidden chips and moving")
+
+precondition(SearchQueryOptions.setting("case",SearchQueryOptions.caseOption("smart"),in:"type:doc spot case:yes")=="type:doc spot")
+precondition(ResultFileType.label(for:"/Apps/TextEdit.app/",directory:true)=="App")
+precondition(ResultFileType.label(for:"/Docs/Video.mp4/",directory:true)=="Folder")
+
+let customFilters=CustomFilter(label:" Large PDFs ",tokens:["size:>100m","ext:pdf"])!
+let appliedFilter=customFilters.applying(to:"spot today")
+precondition(appliedFilter=="size:>100m ext:pdf spot today")
+precondition(customFilters.isActive(in:appliedFilter) && customFilters.applying(to:appliedFilter)=="spot today")
+precondition(CustomFilter(label:"Too large",tokens:["in:"+String(repeating:"x",count:256)])==nil)
+precondition(CustomFilter(label:"Free words",tokens:["size:>100m other"])==nil)
+precondition(QuickFilterChip.arranged(order:[customFilters.chipID],hidden:[],custom:[customFilters]).first?.id==customFilters.chipID)
+precondition(!QuickFilterChip.arranged(order:[],hidden:[customFilters.chipID],custom:[customFilters]).contains{$0.id==customFilters.chipID})
+var filtersDisplay=DisplayPreferences();filtersDisplay.customFilters=[customFilters]
+precondition(try! JSONDecoder().decode(DisplayPreferences.self,from:JSONEncoder().encode(filtersDisplay)).customFilters==[customFilters])
+
+let appID="org.example.tool",team="ABCDEF1234",group="ABCDEF1234.org.example.shared"
+let leftovers=AppLeftovers.candidates(bundleID:appID,name:"Demo Tool",teamID:team,home:"/Users/fixture",entries:[
+  "Group Containers":[group,"ABCDEF1234.org.example.other","OTHERX1234.org.example.shared"],
+  "Preferences/ByHost":[appID+".AE714526-4458-4EC9-9A46-C6F359329059.plist",appID+".other.plist"],
+  "LaunchAgents":[appID+".helper.plist",appID+"baru.plist"]
+],appGroups:[group])
+precondition(leftovers.contains{$0.path=="/Users/fixture/Library/Caches/"+appID && $0.group == .junk})
+precondition(leftovers.contains{$0.path=="/Users/fixture/Library/Application Support/Demo Tool" && $0.group == .privateData})
+precondition(leftovers.contains{$0.path.hasSuffix("/Group Containers/"+group)} && leftovers.filter{$0.path.contains("/Group Containers/")}.count==1)
+precondition(leftovers.filter{$0.path.contains("/Preferences/ByHost/")}.count==1)
+precondition(leftovers.filter{$0.path.contains("/LaunchAgents/")}.count==1)
+precondition(!AppLeftovers.candidates(bundleID:appID,name:"App",teamID:nil,home:"/Users/fixture").contains{$0.path.hasSuffix("/App")})
+precondition(AppLeftovers.candidates(bundleID:"../escape",name:"Demo",teamID:nil,home:"/Users/fixture").isEmpty)
+precondition(DisplayPreferences().autoCatchUpMinutes==30,"Low-wear periodic default runs every 30 min")

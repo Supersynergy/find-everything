@@ -77,9 +77,9 @@ const spotlightPaths=async(roots:string[],lookbackSeconds:number):Promise<string
     '-0',...(roots.length===1&&roots[0]!=='/'?['-onlyin',roots[0]]:[]),
     `kMDItemFSContentChangeDate >= $time.now(-${Math.max(7200,Math.min(14*86400,Math.ceil(lookbackSeconds)))})`,
   ],500);
-  // If Spotlight is disabled on this Mac, a root query returns 0 hits after
-  // stalling. Skip repeated 500ms timeouts for 10 minutes.
-  if(hits.length===0&&roots.includes('/')&&performance.now()-started>=150){
+  // If Spotlight is disabled or unindexed on this Mac, a root query returns
+  // 0 hits. Skip repeated mdfind spawns for 10 minutes.
+  if(hits.length===0&&roots.includes('/')){
     spotlightDisabledUntil=Date.now()+10*60_000;
   }
   return hits;
@@ -169,7 +169,7 @@ export async function collectRecent(
       '--absolute-path','--color=never','--print0','--threads','1','--max-depth','1','--max-results','8000',
       ...(opts.includeHidden?['--hidden']:[]),...scanExcludes(index,opts).flatMap(e=>['--exclude',e]),
       '--','',...verifyParents.keys(),
-    ],650));
+    ],350));
     for(const list of verifyParents.values())for(const row of list)if(verified.has(row.path))rows.push(row);
   }
   const selected=rows.sort((a,b)=>b.mtime-a.mtime||(a.path<b.path?-1:1)).slice(0,RESULT_LIMIT);
@@ -179,7 +179,7 @@ export async function collectRecent(
 
 export async function newestCandidates(index:string,opts:EngineOpts,first:boolean):Promise<RecentCandidates|undefined>{
   const key=JSON.stringify([index,opts]),prior=cache.get(key);
-  if(prior&&(!first||performance.now()-prior.at<15_000))return prior.job;
+  if(prior&&(!first||performance.now()-prior.at<30_000))return prior.job;
   if(!first)return;
   if(cache.size>=8)cache.delete(cache.keys().next().value!);
   const job=collectRecent(index,opts);

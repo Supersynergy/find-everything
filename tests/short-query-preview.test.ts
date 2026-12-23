@@ -26,3 +26,21 @@ test('indexed prefix previews preserve exact relevance pages and retain non-pref
     }
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('large preview without a usable lookup reports preparation, not a zero count',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fe-preview-prep-')),root=path.join(dir,'files'),data=path.join(dir,'data');fs.mkdirSync(root);
+  const env={...process.env,FE_DATA_DIR:data,FE_CONFIG_DIR:path.join(dir,'config'),FE_LOOKUP_FALLBACK_MIN_BYTES:'0'};
+  const run=(...args:string[])=>execFileSync(process.execPath,[path.resolve('src/cli.ts'),...args],{env,stdio:'pipe'});
+  try{
+    run('index',root,'--name','demo');
+    fs.rmSync(path.join(data,'search-demo.sqlite'),{force:true});
+    const wanted=path.join(root,'report.pdf');fs.writeFileSync(path.join(data,'index-demo.txt'),wanted+'\n');
+    const script=`const {searchRaw}=await import(${JSON.stringify(path.resolve('src/services.ts'))});
+      console.log(JSON.stringify(await Promise.all([true,false].map(p=>searchRaw('report','demo',5,{},false,true,0,false,p)))));`;
+    const [preview,exact]=JSON.parse(execFileSync(process.execPath,['--eval',script],{env,encoding:'utf8'}));
+    assert.equal(preview.lookupUnavailable,'prepare');assert.equal(preview.complete,false);
+    assert.equal(preview.coverage.matched,null);assert.equal(preview.nextOffset,null);
+    assert.match(preview.warnings[0],/fe prepare --index demo/);
+    assert.deepEqual(exact.paths,[wanted]);assert.equal(exact.coverage.matched,1);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

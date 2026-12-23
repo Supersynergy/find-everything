@@ -19,6 +19,7 @@ Examples use an explicitly chosen folder. No full-disk scan is scheduled by thes
     case 'search':case 'explain':case 'snapshot': return `Search existing paths; no model needed
   fe search 'report ext:pdf in:documents sort:new' --index project --snapshot
   fe search 'type:video dm:week sort:new' --index project --json
+  fe search 'ext:pdf dc:today' --index project --json
   fe search --query '-literal-name' --literal --index project --null
   fe explain 'report ext:pdf' --index project --json
   fe query-help --json             supported fields, examples and limits
@@ -73,7 +74,9 @@ requires a separately configured local runtime; filename search does not.
     case 'maintenance':case 'watch':case 'prepare':case 'properties':case 'reconcile':case 'catch-up':case 'journal':case 'compact': return `Index maintenance
   fe status --json
   fe prepare --index NAME --rows 1000000 --seconds 20
+  fe prepare --status --index NAME   read-only progress of a running preparation
   fe properties --index NAME --max-files 500 --seconds 10
+  fe properties --created --index NAME   resume native macOS creation dates until pending=false
   fe journal --index NAME
   fe catch-up 2h --index NAME
   fe reconcile --index NAME      explicitly traverses configured roots

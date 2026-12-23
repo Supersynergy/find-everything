@@ -6,7 +6,7 @@ import {execFile} from 'node:child_process';
 import {Database} from 'bun:sqlite';
 import {acquireLock,validateName} from './catalog';
 import {ocrDocument,officeText} from './linux-extract';
-import {INDEX_DIR,indexPathFor,scopePaths,findBin,track,matchesSize,compareSearchProperties,type EngineOpts,type ParsedQuery} from './engine';
+import {INDEX_DIR,indexPathFor,scopePaths,findBin,track,matchesSize,compareSearchProperties,dmCutoff,type EngineOpts,type ParsedQuery} from './engine';
 import {deltaFor,liveRevisionFor,livePath,openLiveReadonly,journalChanges} from './delta';
 import {bodyTermGroups,wordMatch} from './query-match';
 import {omitted} from './file-filters';
@@ -243,7 +243,7 @@ export function matchesCachedContent(row:CachedContentRecord,pq:ParsedQuery):boo
   const normalized=row.path.normalize('NFC');
   if(pq.favorites&&!pq.favorites.includes(row.path)||omitted(row.path,pq.omit))return false;
   if(!pq.constraints.every(c=>new RegExp(c.pattern,'i').test(normalized)!==c.negate)||!pq.fuzzy.every(t=>fuzzyMatches(normalized.toLowerCase(),t)))return false;
-  if(!matchesSize(row.size,pq.sizeFilter)||pq.dmFilter&&Date.now()-row.mtime>=pq.dmFilter.days*86400000)return false;
+  if(!matchesSize(row.size,pq.sizeFilter)||pq.dmFilter&&row.mtime<=dmCutoff(pq.dmFilter))return false;
   try {return sameFile(row,fs.lstatSync(row.path));}catch{return false;}
 }
 
@@ -516,7 +516,7 @@ export async function searchContents(index:string,pq:ContentQuery,limit=300,offs
       if(performance.now()>deadline)throw new Error('Content search exceeded 8 seconds; narrow it with name:, in: or ext:');
       const normalized=row.path.normalize('NFC');
       if((favorites&&!favorites.has(row.path))||omitted(row.path,pq.omit)||!constraints.every(c=>c.pattern.test(normalized)!==c.negate)||!pq.fuzzy.every(t=>fuzzyMatches(normalized.toLowerCase(),t)))continue;
-      if(!matchesSize(row.size,pq.sizeFilter)||(pq.dmFilter&&Date.now()-row.mtime>=pq.dmFilter.days*86400000))continue;
+      if(!matchesSize(row.size,pq.sizeFilter)||(pq.dmFilter&&row.mtime<=dmCutoff(pq.dmFilter)))continue;
       if(since&&!since.visible(row.path)){invalid++;continue;}
       try {if(!sameFile(row,fs.lstatSync(row.path))){invalid++;continue;}} catch {invalid++;continue;}
       matches.push(row);

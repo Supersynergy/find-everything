@@ -16,7 +16,7 @@ declare const Bun:{Glob:new (pattern:string)=>{match(s:string):boolean}};
 
 export function filenameNeedle(pq:ParsedQuery):string|undefined {
   if(pq.content!==undefined||pq.meaning!==undefined||pq.semantic||pq.mediaFilters.length||
-    pq.sizeFilter||pq.dmFilter||pq.favorites!==undefined||pq.wholeWord)return;
+    pq.sizeFilter||pq.dmFilter||pq.dcFilter||pq.favorites!==undefined||pq.wholeWord)return;
   const c=pq.constraints[0];
   const term=pq.fuzzy.length===1&&!pq.constraints.length?pq.fuzzy[0].replace(/^'/,''):
     !pq.fuzzy.length&&pq.constraints.length===1&&c.literal&&!c.negate&&!c.prefix&&c.field!=='folder'?c.literal:undefined;

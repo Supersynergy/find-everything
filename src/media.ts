@@ -4,7 +4,7 @@ import * as path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { acquireLock, validateName } from "./catalog";
-import { INDEX_DIR, RG, findBin, indexPathFor, ParsedQuery, rerank, track, matchesSize, compareSearchProperties } from "./engine";
+import { INDEX_DIR, RG, findBin, indexPathFor, ParsedQuery, rerank, track, matchesSize, compareSearchProperties, dmCutoff } from "./engine";
 import { NativeProbe } from "./native-probe";
 import { MEDIA_FIELDS } from "./smart-query";
 import { deltaFor } from "./delta";
@@ -219,7 +219,7 @@ export function searchMedia(query: string, index: string, pq: ParsedQuery, limit
     const selectSql = `SELECT * FROM files WHERE status='ok' AND ${condition}`;
     let rows = db.query(selectSql).all(...pq.mediaFilters.map(f => f.value)).filter(r => matchesPath(r.path) && delta.visible(r.path));
     if (pq.sizeFilter) rows = rows.filter(r => matchesSize(r.size,pq.sizeFilter));
-    if (pq.dmFilter) rows = rows.filter(r => Date.now() - r.mtime < pq.dmFilter.days * 86400000);
+    if (pq.dmFilter) rows = rows.filter(r => r.mtime > dmCutoff(pq.dmFilter!));
     const sort = pq.sort;
     if (sort && sort!=='relevance') rows.sort((a,b)=>compareSearchProperties(a,b,sort));
     else if(pq.smart||sort==='relevance'){

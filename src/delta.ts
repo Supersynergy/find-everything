@@ -69,21 +69,21 @@ export function mergeLiveBatch(db:Database,scope:string) {
 }
 export function baseStamp(index: string): string { const file=indexPathFor(index);recoverPublishedCompaction(file);const s = fs.statSync(file); return `${s.mtimeMs}:${s.size}`; }
 /** Open live.sqlite for read-only inspection even when no writer currently holds WAL -shm. */
-export function openLiveReadonly(): Database {
+export function openLiveReadonly(busyMs=1000): Database {
   const file = livePath();
   let db: Database | undefined;
   try {
     db = new Database(file, { readonly: true });
     // SQLite opens WAL handles lazily; probe sqlite_master here so missing -shm
     // triggers the safe query_only fallback instead of throwing CANTOPEN later.
-    db.exec('PRAGMA busy_timeout=1000;');
+    db.exec(`PRAGMA busy_timeout=${busyMs};`);
     db.query('SELECT 1 FROM sqlite_master LIMIT 1').get();
     return db;
   } catch (e: any) {
     try { db?.close(); } catch {}
     if (!/CANTOPEN|unable to open database file/i.test(`${e?.code ?? ''} ${e?.message ?? ''}`)) throw e;
     const fallback = new Database(file, { create: false });
-    fallback.exec('PRAGMA busy_timeout=1000; PRAGMA query_only=ON;');
+    fallback.exec(`PRAGMA busy_timeout=${busyMs}; PRAGMA query_only=ON;`);
     fallback.query('SELECT 1 FROM sqlite_master LIMIT 1').get();
     return fallback;
   }

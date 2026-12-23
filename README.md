@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.62"><img src="https://img.shields.io/badge/Release-v0.3.62_macOS_%2B_Linux-345E50?style=flat-square" alt="Release v0.3.62"></a>
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.64"><img src="https://img.shields.io/badge/Release-v0.3.64_macOS-345E50?style=flat-square" alt="Release v0.3.64 for macOS"></a>
   <img src="https://img.shields.io/badge/Speed-Sub--50ms_SQLite_FTS5-059669?style=flat-square" alt="Sub-50ms Search">
   <img src="https://img.shields.io/badge/Scale-18M%2B_Files_Tested-111827?style=flat-square" alt="18M+ Files">
   <img src="https://img.shields.io/badge/Interfaces-App_%7C_CLI_%7C_MCP_%7C_Raycast-6D28D9?style=flat-square" alt="App CLI MCP Raycast">
@@ -27,8 +27,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.62"><strong>Download v0.3.62</strong></a> ·
-  <a href="#linux">Linux</a> ·
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.64"><strong>Download v0.3.64 for macOS</strong></a> ·
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.62">v0.3.62 for Linux</a> ·
   <a href="#why-find-everything">Features</a> ·
   <a href="#how-it-compares">Comparison</a> ·
   <a href="#query-cheat-sheet">Query Cheat Sheet</a> ·
@@ -41,11 +41,14 @@
 
 <a id="whats-new"></a>
 
-## What's New in 0.3.62
+## What's New in 0.3.64
 
-- **A quieter look** on macOS and Linux: a larger search field with the scope picker inside it and muted colors. Pick Sage, Carbon, Walnut, Olive, Merlot or Bronze in Settings → Appearance; the earlier themes stay under *Customize colors and corners*.
-- **Linux Flatpak:** one bundle for x86_64 or ARM64 with the search tools inside ([docs/LINUX.md](docs/LINUX.md)).
-- **Layout fixes:** column headings account for the scrollbar; hiding every quick filter hides the empty bar.
+- **Search tabs** on macOS: up to 16 tabs, each with its own query, filters and sort order. `⌘T` opens one, `⌘W` closes it, `⌘⇧T` brings it back.
+- **Search inside documents** across Home or Documents: PDF and Office text, including words inside longer words (`rechnung` finds `Rechnungsnummer`).
+- **Filter by creation date** with **+ Filter → Created** or `dc:7d`, and save filters for later.
+- **Uninstall apps** with a preview of their leftovers. Everything goes to the Trash or a separate archive and can be restored.
+
+Linux packages stay at [v0.3.62](https://github.com/Supersynergy/find-everything/releases/tag/v0.3.62) for now.
 
 ---
 
@@ -136,7 +139,7 @@ Linux has a window app with the same layout and functions: as a single **AppImag
 
 ## Quick Start & Build from Source
 
-**Release download:** Get `FindEverything.app.zip` and `SHA256SUMS.txt` from [Release v0.3.62](https://github.com/Supersynergy/find-everything/releases/tag/v0.3.62) (macOS 15+ Apple Silicon, locally signed, not notarized). Verify checksums with `shasum -a 256 -c SHA256SUMS.txt`.
+**Release download:** Get `FindEverything.app.zip` and `SHA256SUMS.txt` from [Release v0.3.64](https://github.com/Supersynergy/find-everything/releases/tag/v0.3.64) (macOS 15+ Apple Silicon, locally signed, not notarized). Verify checksums with `shasum -a 256 -c SHA256SUMS.txt`.
 
 **Or build & install from source** (requires macOS 15+, Xcode Command Line Tools, [Bun](https://bun.sh), and optional `brew install fd ripgrep fzf`):
 
@@ -189,7 +192,7 @@ No cloud accounts, no telemetry, no hidden background full scans. Everything sta
 <p align="center">
   <strong>Made by <a href="https://github.com/Supersynergy">SuperSynergy</a></strong> ·
   <a href="https://github.com/Supersynergy">GitHub Profile</a> ·
-  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.62">v0.3.62 Release</a> ·
+  <a href="https://github.com/Supersynergy/find-everything/releases/tag/v0.3.64">v0.3.64 Release</a> ·
   <a href="https://github.com/Supersynergy/find-everything/issues">Report an Issue</a> ·
   <a href="LICENSE">MIT License</a> ·
   <a href="THIRD-PARTY-NOTICES.md">Third-Party Notices</a>

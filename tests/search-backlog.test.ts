@@ -104,3 +104,27 @@ test('bounded preview enumerates a rare addition beyond the recent window when t
     assert.deepEqual(JSON.parse(execFileSync(process.execPath,['--eval',script],{env,encoding:'utf8'})),{initial:[],bounded:['/rare-preview.txt'],truncated:true,materialized:false});
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('fe prepare keeps a large journal backlog inside its time budget instead of syncing for minutes',()=>{
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fe-prepare-budget-'))),data=path.join(dir,'data'),root=path.join(dir,'files');
+  fs.mkdirSync(root);fs.writeFileSync(path.join(root,'a.txt'),'a');
+  const env={...process.env,FE_DATA_DIR:data,FE_CONFIG_DIR:path.join(dir,'config')},cli=path.resolve('src/cli.ts');
+  let journal:Database|undefined;
+  try{
+    execFileSync(process.execPath,[cli,'index',root,'--name','demo','--exhaustive'],{env,stdio:'pipe'});
+    execFileSync(process.execPath,[cli,'prepare','--index','demo','--json'],{env,stdio:'pipe'});
+    execFileSync(process.execPath,['--eval',`import {openLive} from ${JSON.stringify(path.resolve('src/delta.ts'))};openLive().close();`],{env});
+    journal=new Database(path.join(data,'live.sqlite'));
+    const snapshot=fs.statSync(path.join(data,'index-demo.txt'));
+    const rows=300000;
+    journal.query("INSERT INTO scopes(name,stamp,revision,pid) VALUES ('demo',?,?,?)").run(snapshot.mtimeMs+':'+snapshot.size,rows,process.pid);
+    // New paths cost an insert each, like a real multi-day backlog.
+    const added=journal.query("INSERT INTO changes VALUES('demo',?,1,0,?)");
+    journal.transaction(()=>{for(let i=0;i<rows;i++)added.run(path.join(root,'dir-'+(i%500),'new-'+i+'.txt'),i+1);})();
+    journal.close();journal=undefined;
+    const reply=JSON.parse(execFileSync(process.execPath,[cli,'prepare','--index','demo','--seconds','1','--json'],{env,encoding:'utf8'}));
+    assert.equal(reply.ready,true);
+    assert.equal(reply.syncPending,true,'the rest of the backlog is left for the next sync');
+    assert(reply.remainingBehind>0&&reply.remainingBehind<=rows);
+  }finally{journal?.close();fs.rmSync(dir,{recursive:true,force:true});}
+},120000);

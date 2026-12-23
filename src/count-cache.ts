@@ -5,7 +5,7 @@ import {Database} from 'bun:sqlite';
 import {INDEX_DIR} from './engine';
 import {validateName} from './catalog';
 
-export type ExactCounts={total:number;known:number;matched:number;properties?:boolean};
+export type ExactCounts={total:number;known:number;matched:number;properties?:boolean;createdUnknown?:number;createdUnchecked?:number};
 export const countCachePath=(index:string)=>path.join(INDEX_DIR,`counts-${validateName(index)}.sqlite`);
 export const countCacheKey=(identity:unknown,query:unknown)=>createHash('sha256').update(JSON.stringify([1,identity,query])).digest('hex');
 function valid(value:ExactCounts):boolean{return ['total','known','matched'].every(k=>Number.isSafeInteger(value[k])&&value[k]>=0)&&value.known<=value.total&&value.matched<=value.total;}

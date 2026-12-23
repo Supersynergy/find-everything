@@ -6,6 +6,8 @@ import Foundation
 
 struct FEItem {let path:String;var url:URL {URL(fileURLWithPath:path)}}
 struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
+enum ResultSection {case group(String,String,String,Int,Bool)}
+enum ResultSectionMarker {static let height:CGFloat=22}
 @MainActor final class Model:ObservableObject {
   @Published var selectedRows=IndexSet(integer:0)
   @Published var selected=0
@@ -29,6 +31,10 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
   var lastDeindexed=""
   private let fixtures=[FEItem(path:"/tmp/fe-test-a.mp3"),FEItem(path:"/tmp/fe-test-b.mp3"),FEItem(path:"/tmp/fe-test-c.mp3")]
   func cachedResult(at row:Int)->FEItem? {fixtures.indices.contains(row) ? fixtures[row] : nil}
+  let sectionRevision=0
+  var sectionLayout:[Int:[ResultSection]]=[:]
+  func sectionMarkers(at row:Int)->[ResultSection] {sectionLayout[row] ?? []}
+  func toggleSection(_ id:String) {}
   var viewport=0..<0
   func requestResults(_ range:Range<Int>) {viewport=range}
   func selectRows(_ rows:IndexSet,lead:Int) {selectedRows=rows;selected=lead}
@@ -65,6 +71,8 @@ struct DisplayPreferences:Equatable {var compact=true;var fontSize:Double=13}
   func compress(_ path:String) {}
   func getInfo(_ path:String) {}
   func trash(_ path:String) {}
+  func canUninstallApplication(_ path:String) -> Bool {false}
+  func reviewUninstall(_ path:String) {}
 }
 
 @main struct NativeTableTest {

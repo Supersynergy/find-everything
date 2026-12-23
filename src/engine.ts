@@ -4,7 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import {favoritePaths,Omission} from './file-filters';
 import { createHash, randomUUID } from "crypto";
-import { Transform } from "stream";
+import { Readable, Transform } from "stream";
 import { pipeline, finished } from "stream/promises";
 import { once } from "events";
 import { acquireLock, BUILTIN_SCOPES, IndexOptions, profile, profiles, scopeExcludeRules, validateName } from "./catalog";
@@ -12,6 +12,7 @@ import { MEDIA_FIELDS, NumericFilter, normalizeQuery, numericFilters } from "./s
 import { deltaFor } from "./delta";
 import {CloudScanDiagnostics} from './scan-diagnostics';
 import {recoverPublishedCompaction} from './compaction-recovery';
+import {passPlan,priorityRoots,visibleRoots} from './scan-plan';
 
 export const HOME = os.homedir();
 export const IS_MAC = process.platform === "darwin";
@@ -300,9 +301,10 @@ export function rebuildIndex(scope: Scope, opts: EngineOpts, monitor?: { progres
     if (dirs.length === 0) throw new Error(`No folders configured for ${scope}; use fe index --path FOLDER --name NAME`);
     for (const dir of dirs) if (!fs.statSync(dir).isDirectory()) throw new Error(`Not a folder: ${dir}`);
     const excludes = scanExcludes(scope, opts);
-    const args = ["--absolute-path", "--color=never", "--print0", "--show-errors", "--threads", "2"];
-    if (opts.includeHidden) args.push("--hidden");
-    if (opts.includeIgnored) args.push("--no-ignore");
+    const flags = ["--absolute-path", "--color=never", "--print0", "--threads", "2"];
+    if (opts.includeHidden) flags.push("--hidden");
+    if (opts.includeIgnored) flags.push("--no-ignore");
+    const args = [...flags, "--show-errors"];
     for (const e of excludes) args.push("--exclude", e);
     args.push("", ...dirs);
 
@@ -331,27 +333,43 @@ export function rebuildIndex(scope: Scope, opts: EngineOpts, monitor?: { progres
       findArgs.push("(", ...conditions, ")", "-prune", "-o");
     }
     findArgs.push("-print0");
-    const child = track(spawn(systemWalker ? "/usr/bin/find" : FD, systemWalker ? findArgs : args));
-    child.stdout.setEncoding("utf8");
-    let stderr = "";
+    // A full rescan of / or Home lists the folders people search most first, so the
+    // lookup prepared from this file answers for them long before it is finished.
+    const plan = !systemWalker && dirs.length === 1 && (dirs[0] === "/" || dirs[0] === HOME)
+      ? passPlan(dirs[0], visibleRoots(FD, flags, dirs[0], priorityRoots(HOME), excludes), excludes) : undefined;
+    const steps = plan
+      ? plan.map(pass => ({ command: FD, args: [...flags, "--show-errors", ...pass.excludes.flatMap(e => ["--exclude", e]), "", pass.root], entry: pass.entry ? pass.root.replace(/\/+$/, "") + "/\0" : "" }))
+      : [{ command: systemWalker ? "/usr/bin/find" : FD, args: systemWalker ? findArgs : args, entry: "" }];
+    let stderr = "", current: ChildProcess | undefined, expired = false;
     const diagnostics = new CloudScanDiagnostics(dirs, path.join(HOME, "Library", "CloudStorage"));
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (d: string) => { stderr = (stderr + d).slice(-2000); diagnostics.push(d); });
     // The progress supervisor enforces active time while its entire worker group can pause.
-    const timer = monitor?.externalTimeout ? undefined : setTimeout(() => child.kill("SIGKILL"), INDEX_TIMEOUT_MS);
+    const timer = monitor?.externalTimeout ? undefined : setTimeout(() => { expired = true; current?.kill("SIGKILL"); }, INDEX_TIMEOUT_MS);
     monitor?.progress(stats);
     const progressTimer = monitor ? setInterval(() => monitor.progress(stats), 200) : undefined;
-    const exited = new Promise<void>((resolve, reject) => {
-      child.on("error", reject);
-      child.on("close", code => {
-        // Protected macOS folders are expected; permission failures are not full coverage.
-        const permissionOnly = systemWalker && code === 1 && stderr.trim().split("\n").every(line => /: (Permission denied|Operation not permitted)$/.test(line));
-        if (code === 0 || permissionOnly) resolve();
-        else reject(new Error(`File scanner exited ${code}: ${stderr || "scan failed or timed out"}`));
-      });
-    });
-    try { await Promise.all([pipeline(child.stdout, normalizer, out, { signal: monitor?.signal }), exited]); }
-    finally { if (timer) clearTimeout(timer); if (progressTimer) clearInterval(progressTimer); if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
+    async function* scanned() {
+      for (const step of steps) {
+        if (expired) throw new Error("File scanner exited null: scan failed or timed out");
+        if (step.entry) yield step.entry;
+        const child = current = track(spawn(step.command, step.args));
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (d: string) => { stderr = (stderr + d).slice(-2000); diagnostics.push(d); });
+        const exited = new Promise<void>((resolve, reject) => {
+          child.on("error", reject);
+          child.on("close", code => {
+            // Protected macOS folders are expected; permission failures are not full coverage.
+            const permissionOnly = systemWalker && code === 1 && stderr.trim().split("\n").every(line => /: (Permission denied|Operation not permitted)$/.test(line));
+            if (code === 0 || permissionOnly) resolve();
+            else reject(new Error(`File scanner exited ${code}: ${stderr || "scan failed or timed out"}`));
+          });
+        });
+        exited.catch(() => {});
+        try { for await (const chunk of child.stdout) yield chunk as string; await exited; }
+        finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
+      }
+    }
+    try { await pipeline(Readable.from(scanned()), normalizer, out, { signal: monitor?.signal }); }
+    finally { if (timer) clearTimeout(timer); if (progressTimer) clearInterval(progressTimer); if (current && current.exitCode === null && current.signalCode === null) current.kill("SIGKILL"); }
     monitor?.progress(stats);
     const provenanceWarnings = [
       ...(stderr.trim() ? ['File scanner reported inaccessible paths or other errors; coverage is incomplete.'] : []),
@@ -451,10 +469,12 @@ export interface ParsedQuery {
   match?:'names'|'contents'|'paths';
   contentCandidates?:string[]; // Internal, bounded document matches for the name/content union.
   fuzzy: string[]; // fzf filter terms ('exact, a|b, plain)
-  constraints: { pattern: string; negate: boolean; literal?:string; field?:'name'|'folder'; prefix?:boolean; suffixes?:string[]; alternatives?:string[]; glob?:string }[];
+  // entry: folders (trailing slash) or files only. special: needs the prepared lookup (children, same names).
+  constraints: { pattern: string; negate: boolean; literal?:string; field?:'name'|'folder'; prefix?:boolean; suffixes?:string[]; alternatives?:string[]; glob?:string; entry?:'folder'|'file'; special?:'empty'|'dupe' }[];
   sort?: string;
   sizeFilter?: { op: string; bytes: number; maxBytes?:number };
-  dmFilter?: { days: number; older?: boolean };
+  dmFilter?: DateFilter;
+  dcFilter?: DateFilter;
   favorites?:string[];
   omit?:Omission[];
 }
@@ -479,14 +499,40 @@ const SIZE_UNITS: Record<string, number> = {
   b: 1, k: 1 << 10, kb: 1 << 10, m: 1 << 20, mb: 1 << 20,
   g: 1 << 30, gb: 1 << 30,
 };
+type DateFilter={days:number;older?:boolean;since?:number};
+/** Cut-off time of a file-date filter; calendar words (today, thisweek, …) start at local midnight. */
+export function dmCutoff(filter: { days: number; since?: number }, now = Date.now()): number {
+  return filter.since ?? now - filter.days * 86_400_000;
+}
+/** Start of the local calendar period for today/yesterday/thisweek/thismonth/thisyear, like Everything's dm: keywords. */
+export function calendarStart(word: string, now = new Date()): number | undefined {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (word === "today") return d.getTime();
+  if (word === "yesterday") { d.setDate(d.getDate() - 1); return d.getTime(); }
+  if (word === "thisweek") { d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); }
+  if (word === "thismonth") return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  if (word === "thisyear") return new Date(now.getFullYear(), 0, 1).getTime();
+  return undefined;
+}
 const DM_DAYS: Record<string, number> = {
   today: 1, yesterday: 2, week: 7, thisweek: 7,
   month: 31, thismonth: 31, year: 366, thisyear: 366,
 };
+function dateFilter(value:string,kind:'modified'|'created',now:Date):DateFilter {
+  if(Object.hasOwn(DM_DAYS,value)){
+    const since=calendarStart(value,now);
+    return since===undefined?{days:DM_DAYS[value]}:{days:DM_DAYS[value],since};
+  }
+  const match=value.match(/^(>|>=|<|<=|in)?(\d+)(h|d|w)$/);
+  const days=match?Number(match[2])*(match[3]==='h'?1/24:match[3]==='w'?7:1):NaN;
+  if(!Number.isFinite(days*86_400_000))throw new Error(`Invalid ${kind}-date filter`);
+  return {days,older:match![1]==='>'||match![1]==='>='};
+}
 export function parseQuery(q: string): ParsedQuery {
   if(q.includes('\0'))throw new Error('NUL is not valid in a filename or query');
   q = normalizeQuery(q).normalize('NFC');
   const pq: ParsedQuery = { fuzzy: [], constraints: [], mediaFilters: [] };
+  let dateNow:Date|undefined;
   q = q.replace(/sound:("(?:\\.|[^"\\\n])+")/g, (_, encoded) => {
     const description=JSON.parse(encoded);
     if (pq.semantic) throw new Error("Use one sound description per query");
@@ -525,13 +571,33 @@ export function parseQuery(q: string): ParsedQuery {
       pq.constraints.push({ pattern: `\\.${tok.slice(2)}\\/?$`,suffixes:['.'+tok.slice(2).toLowerCase()], negate: false });
       continue;
     }
+    if(/^(dc|created):$/i.test(tok))throw new Error('Invalid created-date filter');
     if(/^(content|meaning):$/i.test(tok))throw new Error('content: and meaning: require a word or quoted phrase');
+    const entry=(kind:'folder'|'file')=>({pattern:kind==='folder'?'\\/$':'[^/]$',entry:kind,negate:false});
+    const bare=tok.match(/^(folders?|files?|empty|dupe|dupes):$/i)?.[1].toLowerCase();
+    if(bare){
+      if(bare.startsWith('folder'))pq.constraints.push(entry('folder'));
+      else if(bare.startsWith('file'))pq.constraints.push(entry('file'));
+      else pq.constraints.push({pattern:'(?!)',special:bare==='empty'?'empty':'dupe',negate:false});
+      continue;
+    }
     const m = tok.match(/^([a-z]+):(.+)$/i);
     if (m) {
       const k = m[1].toLowerCase();
       const v = unquote(m[2]);
       const lv = v.toLowerCase();
       if(k==='match'&&['names','contents','paths'].includes(lv)){pq.match=lv as ParsedQuery['match'];continue;}
+      if(k==='folder'||k==='folders'||k==='file'||k==='files'){
+        // Everything's folder:abc / file:abc: the kind filter plus the search word.
+        pq.constraints.push(entry(k.startsWith('folder')?'folder':'file'));
+        pq.fuzzy.push(m[2].startsWith('"')?"'"+v:v);continue;
+      }
+      if(k==='startwith'||k==='startswith'||k==='endwith'||k==='endswith'){
+        if(!v||/[\/*?[\]]/.test(v))throw new Error(`${k}: needs a filename fragment without / * ? [ ]; use name: for patterns`);
+        const start=k.startsWith('start');
+        pq.constraints.push({pattern:start?`/${reEsc(v)}[^/]*\\/?$`:`/[^/]*${reEsc(v)}\\/?$`,glob:start?lv+'*':'*'+lv,field:'name',negate:false});
+        continue;
+      }
       if(k==='literal'){
         if(!v.length||Buffer.byteLength(v)>4096)throw new Error('literal: needs 1–4096 UTF-8 bytes');
         pq.constraints.push({pattern:reEsc(v),literal:v,negate:false});continue;
@@ -602,9 +668,13 @@ export function parseQuery(q: string): ParsedQuery {
             suffixes:TYPE_MACROS[lv].split('|').flatMap(p=>{const m=p.match(/^(.*)([a-z])\?(.*)$/);return m?[m[1]+m[3],m[1]+m[2]+m[3]]:[p];}).map(p=>'.'+p),
             negate: false,
           });
+        } else if (lv === "folder" || lv === "folders" || lv === "file" || lv === "files") {
+          pq.constraints.push(entry(lv.startsWith("folder") ? "folder" : "file"));
+        } else if (lv === "empty" || lv === "dupe") {
+          pq.constraints.push({ pattern: "(?!)", special: lv as "empty" | "dupe", negate: false });
         } else if (lv === "hidden" || lv === "dot") {
           pq.constraints.push({ pattern: "/\\.",literal:'/.', negate: false });
-        } else throw new Error('Unknown file type; use audio, video, image, doc, code, zip, app, model or hidden');
+        } else throw new Error('Unknown file type; use audio, video, image, doc, code, zip, app, model, folder, file, empty, dupe or hidden');
         continue;
       }
       if (k === "sort") {
@@ -630,13 +700,9 @@ export function parseQuery(q: string): ParsedQuery {
         if(!Number.isFinite(pq.sizeFilter.bytes))throw new Error('Size exceeds supported range');
         continue;
       }
-      if (k === "dm" || k === "modified") {
-        if (DM_DAYS[lv]) pq.dmFilter = { days: DM_DAYS[lv] };
-        else {
-          const dm = lv.match(/^(>|>=|<|<=|in)?(\d+)d$/);
-          if (dm) pq.dmFilter = { days: parseInt(dm[2]), older: dm[1] === ">" || dm[1] === ">=" };
-          else throw new Error('Invalid modified-date filter');
-        }
+      if(k==='dm'||k==='modified'||k==='dc'||k==='created'){
+        const created=k==='dc'||k==='created';
+        pq[created?'dcFilter':'dmFilter']=dateFilter(lv,created?'created':'modified',dateNow??=new Date());
         continue;
       }
     }
@@ -685,6 +751,7 @@ export function runSearch(
 ): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const pq = parseQuery(query);
+    if(pq.dcFilter)throw new Error('dc: requires an indexed filename lookup');
     const delta = deltaFor(scope);
     const children: ChildProcess[] = [];
     onSpawn?.(children);
@@ -804,6 +871,7 @@ export function rerank(paths: string[], q: string): string[] {
 // Post-filters needing stat() run on the visible top-N only (the flat
 // index stores just paths — stat'ing 4.6M entries would defeat it).
 export function applyPostFilters(paths: string[], pq: ParsedQuery): string[] {
+  if(pq.dcFilter)throw new Error('dc: is unavailable on a sample of paths');
   if (!pq.sizeFilter && !pq.dmFilter && !pq.sort) return paths;
   let items = paths.map((p) => {
     try {
@@ -818,8 +886,8 @@ export function applyPostFilters(paths: string[], pq: ParsedQuery): string[] {
   if (pq.dmFilter)
     items = items.filter((i) =>
       pq.dmFilter!.older
-        ? Date.now() - i.mtime >= pq.dmFilter!.days * 86_400_000
-        : Date.now() - i.mtime <= pq.dmFilter!.days * 86_400_000
+        ? i.mtime <= dmCutoff(pq.dmFilter!)
+        : i.mtime >= dmCutoff(pq.dmFilter!)
     );
   if (pq.sort === "name" || pq.sort === 'name-desc') items.sort((a,b)=>(path.basename(a.p).toLowerCase().localeCompare(path.basename(b.p).toLowerCase())||a.p.localeCompare(b.p))*(pq.sort==='name-desc'?-1:1));
   else if(pq.sort==='type'||pq.sort==='type-desc')items.sort((a,b)=>(compare(extensionKey(a.p),extensionKey(b.p))||compare(path.basename(a.p).toLowerCase(),path.basename(b.p).toLowerCase())||compare(a.p,b.p))*(pq.sort==='type-desc'?-1:1));

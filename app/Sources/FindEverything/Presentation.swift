@@ -1,5 +1,7 @@
 import Foundation
 import SwiftUI
+import CoreServices
+import UniformTypeIdentifiers
 
 enum ContentPreparation {
   /// Broad built-in scopes hold whole projects; their document text means PDFs and Office files, not every source file.
@@ -24,13 +26,14 @@ enum SearchRecovery {
 }
 
 enum SearchQueryOptions {
-  static func replacingText(_ text:String,in query:String) -> String {
-    let keys:Set<String>=["name","ext","in","type","is","kind","size","dm","modified","sort","content","duration","channels","samplerate","width","height","favorites","fav","view","omit","learn","audio","video","image","case","word"]
-    let filters=tokens(query).filter {token in
-      token.hasPrefix("!") || token.firstIndex(of:":").map{keys.contains(String(token[..<$0]).lowercased())} == true
-    }
-    return (filters+[text]).joined(separator:" ")
+  private static let filterKeys:Set<String>=["name","ext","in","type","is","kind","size","dm","modified","dc","created","sort","content","meaning","duration","channels","samplerate","width","height","favorites","fav","view","omit","learn","audio","video","image","case","word","match","literal","sound","folder","folders","file","files","empty","dupe","dupes","startwith","startswith","endwith","endswith"]
+  static func isFilter(_ token:String) -> Bool {
+    token.hasPrefix("!") || token.hasPrefix("*.") || token.firstIndex(of:":").map{filterKeys.contains(String(token[..<$0]).lowercased())} == true
   }
+  static func replacingText(_ text:String,in query:String) -> String {
+    (tokens(query).filter(isFilter)+[text]).joined(separator:" ")
+  }
+  static func caseOption(_ value:String) -> String? {value == "smart" ? nil : value}
   static let favoriteAliases:Set<String>=["is:favorite","is:favorites","type:favorite","type:favorites"]
   static func tokens(_ query: String) -> [String] {
     var result: [String] = [], word = "", quoted = false, escaped = false, depth = 0
@@ -44,6 +47,9 @@ enum SearchQueryOptions {
     if !word.isEmpty { result.append(word) }
     return result
   }
+  private static func aliases(_ key:String)->[String] {
+    switch key {case "type":["type","is","kind"];case "dm":["dm","modified"];case "dc":["dc","created"];default:[key]}
+  }
   static func value(_ key:String,in query:String) -> String? {
     if key=="favorites" {
       return tokens(query).reversed().compactMap {token -> String? in
@@ -53,17 +59,27 @@ enum SearchQueryOptions {
         return nil
       }.first
     }
-    return tokens(query).last(where:{$0.lowercased().hasPrefix(key+":")}).map {String($0.dropFirst(key.count+1))}
+    let keys=aliases(key)
+    return tokens(query).reversed().compactMap {token -> String? in
+      guard let prefix=keys.first(where:{token.lowercased().hasPrefix($0+":")}),key != "type" || !favoriteAliases.contains(token.lowercased()) else {return nil}
+      return String(token.dropFirst(prefix.count+1))
+    }.first
   }
   static func setting(_ key:String,_ value:String?,in query:String) -> String {
-    let keys=key == "type" ? ["type","is","kind"] : key == "dm" ? ["dm","modified"] : [key]
+    let keys=aliases(key)
     var parts=tokens(query).filter{token in
       if favoriteAliases.contains(token.lowercased()) {return key != "favorites"}
       if key=="favorites",token.lowercased().hasPrefix("fav:") {return false}
       return !keys.contains(where:{token.lowercased().hasPrefix($0+":")})
     }
-    if let value=value {parts.append(key+":"+value)}
+    if let value=value {parts.insert(key+":"+value,at:parts.firstIndex(where:{!isFilter($0)}) ?? parts.endIndex)}
     return parts.joined(separator:" ")
+  }
+  static func creationWindow(_ input:String)->String? {
+    let value=input.lowercased()
+    if ["today","yesterday","week","thisweek","month","thismonth","year","thisyear"].contains(value) {return value}
+    guard value.utf8.count<=32,value.range(of:#"^(?:>=|<=|>|<|in)?[0-9]+[hdw]$"#,options:.regularExpression) != nil else {return nil}
+    return value
   }
   /// An OR-list of extensions; accept common separators but reject malformed input.
   static func extensionFilter(_ input:String) -> String? {
@@ -102,6 +118,15 @@ enum SearchQueryOptions {
   }
 }
 
+enum ResultFileType {
+  static func label(for path:String,directory:Bool) -> String {
+    let ext=(path as NSString).pathExtension
+    if ext.lowercased() == "app" {return "App"}
+    if (directory || path.hasSuffix("/")), UTType(filenameExtension:ext)?.conforms(to:.package) != true {return "Folder"}
+    return ext.uppercased()
+  }
+}
+
 enum ResultColumn: String, CaseIterable, Identifiable {
   case name, path, type, size, modified
   var id:String {rawValue}
@@ -119,9 +144,9 @@ enum ResultColumn: String, CaseIterable, Identifiable {
   }
   var presets:[(String,String)] {
     switch self {
-    case .type:return [("Audio","audio"),("Documents","doc"),("Code","code"),("Images","image"),("Videos","video"),("Archives","zip"),("Apps","app"),("Hidden","hidden")]
+    case .type:return [("Audio","audio"),("Documents","doc"),("Code","code"),("Images","image"),("Videos","video"),("Archives","zip"),("Apps","app"),("Models","model"),("Folders","folder"),("Files","file"),("Hidden","hidden")]
     case .size:return [("Empty · 0 B","=0"),("Under 1 MB","<1m"),("1–10 MB","1m..10m"),("10–100 MB","10m..100m"),("Over 100 MB",">100m"),("Over 1 GB",">1g")]
-    case .modified:return [("Last 24 hours","today"),("Last 7 days","week"),("Last 31 days","month"),("Last year","year")]
+    case .modified:return [("Today","today"),("Last 4 hours","4h"),("Last 7 days","week"),("Last 2 weeks","2w"),("Last 31 days","month"),("Last year","year")]
     default:return []
     }
   }
@@ -179,7 +204,8 @@ struct SearchViewOptions:Codable,Equatable {
   func needsSearchRefresh(comparedTo previous:SearchViewOptions) -> Bool {
     effectiveQuery("") != previous.effectiveQuery("")
   }
-  func effectiveQuery(_ query:String,learning:Bool=true) -> String {
+  func effectiveQuery(_ rawQuery:String,learning:Bool=true) -> String {
+    let query=BrowsingDefaults.addingNewestSort(rawQuery)
     let base:String
     if SearchQueryOptions.value("view",in:query) != nil {base=query}
     else if SearchQueryOptions.value("omit",in:query) != nil {base=query+" view:smart"}
@@ -191,6 +217,261 @@ struct SearchViewOptions:Codable,Equatable {
       ? base+(includeFileContents ? " match:contents" : " match:names")
       : base
     return learning ? scoped : scoped+" learn:off"
+  }
+}
+
+/// Installed applications for the Apps filter: bundles in the usual app folders, not copies inside
+/// projects, archives or other apps; most recently used first.
+enum InstalledApps {
+  static let appFilters:Set<String>=["type:app","type:apps","is:app","kind:app"]
+  /// Free words of a query that only asks for apps; nil when other filters need the index.
+  static func searchWords(_ query:String) -> [String]? {
+    var isApp=false,words:[String]=[]
+    for token in SearchQueryOptions.tokens(query) {
+      if appFilters.contains(token.lowercased()) {isApp=true;continue}
+      if token.contains(":") || token.hasPrefix("!") || token.contains("\"") || token.contains("(") {return nil}
+      words.append(token)
+    }
+    return isApp ? words : nil
+  }
+  static func roots(home:String=NSHomeDirectory()) -> [String] {
+    ["/Applications","/System/Applications",home+"/Applications"]
+  }
+  static func list(roots:[String]=roots()) -> [String] {
+    let fm=FileManager.default
+    var found:[String]=[],seen=Set<String>()
+    func scan(_ dir:String,depth:Int) {
+      guard let names=try? fm.contentsOfDirectory(atPath:dir) else {return}
+      for name in names.sorted() where !name.hasPrefix(".") {
+        let full=(dir as NSString).appendingPathComponent(name)
+        if name.lowercased().hasSuffix(".app") {
+          if seen.insert((full as NSString).resolvingSymlinksInPath).inserted {found.append(full)}
+          continue
+        }
+        // Real folders only: /Applications can contain a symlink back to itself.
+        if depth>0,(try? fm.attributesOfItem(atPath:full)[.type] as? FileAttributeType) == .typeDirectory {scan(full,depth:depth-1)}
+      }
+    }
+    for root in roots {scan(root,depth:2)}
+    return found
+  }
+  static func lastUsed(_ path:String) -> Date? {
+    guard let item=MDItemCreate(nil,path as CFString) else {return nil}
+    return MDItemCopyAttribute(item,kMDItemLastUsedDate) as? Date
+  }
+  static func displayName(_ path:String) -> String {
+    ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+  }
+  /// Every word must occur in the app name; name prefixes rank first, then the most recently used.
+  static func ranked(_ paths:[String],words:[String],lastUsed:(String)->Date?) -> [String] {
+    let fold:(String)->String={$0.folding(options:[.caseInsensitive,.diacriticInsensitive],locale:nil)}
+    let wanted=words.map(fold)
+    let scored=paths.compactMap {path -> (path:String,name:String,prefix:Bool,used:Double)? in
+      let name=fold(displayName(path))
+      guard wanted.allSatisfy({name.contains($0)}) else {return nil}
+      return (path,name,wanted.first.map{name.hasPrefix($0)} ?? false,lastUsed(path)?.timeIntervalSince1970 ?? 0)
+    }
+    return scored.sorted {a,b in
+      if a.prefix != b.prefix {return a.prefix}
+      if a.used != b.used {return a.used>b.used}
+      return a.name<b.name
+    }.map(\.path)
+  }
+  static func matching(_ words:[String]) -> [String] {ranked(list(),words:words,lastUsed:lastUsed)}
+}
+
+/// A query made only of type/date filters ("browse Docs", "browse Today"), used to show matching recent files on top.
+struct BrowseFilter: Equatable {
+  // Mirrors TYPE_MACROS in src/engine.ts.
+  static let typeMacros:[String:String]=[
+    "doc":"txt|md|markdown|mdx|pdf|rtf|rtfd|odt|ods|odp|doc|docx|pages|numbers|key|xlsx?|pptx?|csv|tsv|tex|epub|mobi|azw3|djvu|fb2|org|rst|adoc",
+    "image":"png|jpe?g|jfif|gif|webp|svg|heic|heif|avif|jxl|tiff?|bmp|ico|icns|psd|psb|ai|eps|raw|cr2|cr3|nef|nrw|arw|srf|dng|orf|rw2|pef|raf|exr|hdr|tga|dds|qoi",
+    "video":"mp4|m4v|mov|mkv|avi|webm|wmv|flv|f4v|ogv|3gp|3g2|mts|m2ts|mpeg|mpg|mpe|vob|mxf|prores|r3d|braw|asf|rm|rmvb|divx|xvid|hevc|h264|h265|av1|y4m",
+    "audio":"mp3|wav|wave|aac|flac|m4a|m4b|m4p|m4r|ogg|oga|opus|aif|aiff|aifc|caf|wma|mid|midi|alac|amr|weba|mp2|ac3|eac3|dts|mka|wv|ape|dsf|dff|au|snd|spx|tak|tta|mpc|thd",
+    "zip":"zip|tar|tgz|gz|bz2|tbz2|xz|txz|zst|zstd|lz4|lzma|br|rar|7z|cab|iso|img|sitx|ar|cpio|deb|rpm|jar|war|ear|apk|ipa|crx|xpi",
+    "code":"py|js|ts|tsx|jsx|mjs|cjs|swift|rs|go|c|h|cpp|cc|hpp|mm|m|java|kt|kts|rb|php|sh|zsh|bash|fish|pl|lua|sql|html|htm|css|scss|sass|less|json|jsonc|ya?ml|toml|xml|zig|nim|dart|ex|exs|vue|svelte|astro|graphql|proto|tf|dockerfile",
+    "model":"gguf|safetensors|onnx|pt|pth|ckpt|mlmodel|mlpackage|tflite|pb|h5|mlx",
+  ]
+  /// Expands "jpe?g" into jpg and jpeg.
+  static func extensions(_ macro:String) -> Set<String> {
+    Set(macro.split(separator:"|").flatMap {part -> [String] in
+      let p=String(part)
+      guard let q=p.firstIndex(of:"?") else {return [p]}
+      let optional=p.index(before:q)
+      return [String(p[..<optional])+String(p[p.index(after:q)...]),String(p[...optional])+String(p[p.index(after:q)...])]
+    })
+  }
+  var extensions:Set<String>?
+  var withinSeconds:Double?
+  init?(_ query:String) {
+    for token in SearchQueryOptions.tokens(query) {
+      let lower=token.lowercased()
+      guard let colon=lower.firstIndex(of:":") else {return nil}
+      let key=String(lower[..<colon]),value=String(lower[lower.index(after:colon)...])
+      switch key {
+      case "type","is","kind":
+        guard let macro=Self.typeMacros[value] else {return nil}
+        extensions=Self.extensions(macro)
+      case "dm","modified":
+        guard let seconds=Self.window(value) else {return nil}
+        withinSeconds=seconds
+      case "sort": continue
+      default: return nil
+      }
+    }
+    if extensions==nil && withinSeconds==nil {return nil}
+  }
+  static func window(_ value:String) -> Double? {
+    let v=value.hasPrefix("<") ? String(value.dropFirst()) : value
+    let named:[String:Double]=["today":1,"yesterday":2,"week":7,"thisweek":7,"month":31,"thismonth":31,"year":366,"thisyear":366]
+    if let days=named[v] {return days*86400}
+    guard let unit=v.last,let n=Double(v.dropLast()),n>0 else {return nil}
+    switch unit {case "d": return n*86400;case "h": return n*3600;case "w": return n*7*86400;default: return nil}
+  }
+  func matches(path:String,usedAt:Double,now:Double) -> Bool {
+    if let withinSeconds,now-usedAt>withinSeconds {return false}
+    if let extensions {
+      let ext=URL(fileURLWithPath:path.hasSuffix("/") ? String(path.dropLast()) : path).pathExtension.lowercased()
+      if !extensions.contains(ext) {return false}
+    }
+    return true
+  }
+}
+
+enum FilterAttribute:String,CaseIterable,Identifiable {
+  case type,size,dm,dc,ext,`in`,startwith,endwith,name,hidden,empty,dupe,favorites,sort
+  var id:String {rawValue}
+  var key:String {self == .hidden ? "type" : rawValue}
+  var label:String {
+    switch self {
+    case .type:"Type";case .size:"Size";case .dm:"Modified";case .dc:"Created";case .ext:"Extension";case .in:"In folder"
+    case .startwith:"Name starts with";case .endwith:"Name ends with";case .name:"Name";case .hidden:"Hidden"
+    case .empty:"Empty";case .dupe:"Same name";case .favorites:"Favorites";case .sort:"Sort"
+    }
+  }
+  var column:ResultColumn? {
+    switch self {
+    case .type,.ext:.type;case .size:.size;case .dm,.dc:.modified;case .in:.path;case .startwith,.endwith,.name:.name
+    default:nil
+    }
+  }
+  var presets:[(String,String)] {
+    if self == .dc {return [("Today","today"),("Last 4 hours","4h"),("Last 7 days","7d"),("Last 2 weeks","2w")]}
+    return column?.presets ?? []
+  }
+  var flag:String? {
+    switch self {case .hidden:"hidden";case .empty,.dupe:"";case .favorites:"true";default:nil}
+  }
+  static let editable=Self.allCases.filter{$0 != .hidden}
+  func value(in query:String) -> String? {
+    let value=SearchQueryOptions.value(key,in:query)
+    if let flag {return value?.lowercased()==flag ? value : nil}
+    return value
+  }
+  func title(for value:String) -> String {
+    if flag != nil {return label}
+    let found=(self == .sort ? ResultColumn.allCases.flatMap(\.sorts) : presets).first{$0.1==value}?.0
+    return "\(label): \(found ?? SearchQueryOptions.unquoted(value))"
+  }
+  static func savedTokens(in query:String) -> [String] {
+    editable.compactMap{attr in
+      attr.value(in:query).map{attr.key+":"+$0}
+    }
+  }
+}
+
+struct CustomFilter: Codable,Identifiable,Equatable {
+  static let limit=24
+  let id:UUID
+  let label:String
+  let icon:String
+  let tokens:[String]
+  var chipID:String {"custom-"+id.uuidString}
+
+  init?(label:String,tokens:[String],id:UUID=UUID()) {
+    let title=label.trimmingCharacters(in:.whitespacesAndNewlines),query=tokens.joined(separator:" ")
+    guard !title.isEmpty,title.utf8.count<=64,title.rangeOfCharacter(from:.controlCharacters)==nil,
+      !tokens.isEmpty,query.utf8.count<=256,query.rangeOfCharacter(from:.controlCharacters)==nil,
+      SearchQueryOptions.incompleteHint(query)==nil,SearchQueryOptions.tokens(query)==tokens,
+      tokens.allSatisfy({token in FilterAttribute.editable.contains{token.hasPrefix($0.key+":")}}) else {return nil}
+    self.id=id;self.label=title;icon="line.3.horizontal.decrease.circle";self.tokens=tokens
+  }
+  var validated:CustomFilter? {CustomFilter(label:label,tokens:tokens,id:id)}
+  func isActive(in query:String) -> Bool {tokens.allSatisfy{FilterAttribute.savedTokens(in:query).contains($0)}}
+  func applying(to query:String) -> String {
+    let remove=isActive(in:query)
+    return tokens.reduce(query){result,token in
+      guard let colon=token.firstIndex(of:":") else {return result}
+      return SearchQueryOptions.setting(String(token[..<colon]),remove ? nil : String(token[token.index(after:colon)...]),in:result)
+    }
+  }
+  var chip:QuickFilterChip {QuickFilterChip(id:chipID,label:label,icon:icon,key:"",value:"")}
+}
+
+struct QuickFilterChip: Identifiable {
+  let id: String
+  let label: String
+  let icon: String
+  let key: String
+  let value: String
+  /// Label used when the full bar does not fit the window width.
+  var short: String {
+    switch id {
+    case "recent": "New"
+    case "week": "7d"
+    case "image": "Img"
+    case "video": "Vid"
+    case "zip": "Zip"
+    case "model": "AI"
+    case "large": ">100M"
+    case "biggest": "Big"
+    case "stale": ">90d"
+    default: label
+    }
+  }
+  static let all: [QuickFilterChip] = [
+    QuickFilterChip(id: "recent", label: "Newest", icon: "clock", key: "sort", value: "new"),
+    QuickFilterChip(id: "today", label: "Today", icon: "sun.max", key: "dm", value: "today"),
+    QuickFilterChip(id: "week", label: "7 Days", icon: "calendar", key: "dm", value: "7d"),
+    QuickFilterChip(id: "app", label: "Apps", icon: "square.grid.2x2", key: "type", value: "app"),
+    QuickFilterChip(id: "doc", label: "Docs", icon: "doc.text", key: "type", value: "doc"),
+    QuickFilterChip(id: "image", label: "Images", icon: "photo", key: "type", value: "image"),
+    QuickFilterChip(id: "audio", label: "Audio", icon: "waveform", key: "type", value: "audio"),
+    QuickFilterChip(id: "video", label: "Video", icon: "film", key: "type", value: "video"),
+    QuickFilterChip(id: "code", label: "Code", icon: "chevron.left.forwardslash.chevron.right", key: "type", value: "code"),
+    QuickFilterChip(id: "zip", label: "Archives", icon: "archivebox", key: "type", value: "zip"),
+    QuickFilterChip(id: "model", label: "Models", icon: "cpu", key: "type", value: "model"),
+    QuickFilterChip(id: "large", label: ">100 MB", icon: "externaldrive", key: "size", value: ">100m"),
+    QuickFilterChip(id: "biggest", label: "Largest", icon: "arrow.up.circle", key: "sort", value: "big"),
+    QuickFilterChip(id: "stale", label: "Stale >90d", icon: "clock.arrow.circlepath", key: "dm", value: ">90d"),
+  ]
+  /// Visible chips in the user's order; unknown ids are ignored and new chips keep their default place.
+  static func arranged(order: [String], hidden: [String], custom:[CustomFilter]=[]) -> [QuickFilterChip] {
+    let all=Self.all+custom.map(\.chip)
+    let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    let base = Dictionary(all.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    return all.filter { !hidden.contains($0.label) || $0.id.hasPrefix("custom-") }.filter{!hidden.contains($0.id)}
+      .sorted { (rank[$0.id] ?? order.count + base[$0.id]!, base[$0.id]!) < (rank[$1.id] ?? order.count + base[$1.id]!, base[$1.id]!) }
+  }
+  /// Moves a chip one place among the visible chips and returns the full order to store.
+  static func moving(_ id: String, by offset: Int, order: [String], hidden: [String], custom:[CustomFilter]=[]) -> [String] {
+    let all=Self.all+custom.map(\.chip)
+    var ids = arranged(order: order, hidden: hidden,custom:custom).map(\.id)
+    guard let from = ids.firstIndex(of: id) else { return order }
+    let to = min(max(0, from + offset), ids.count - 1)
+    ids.remove(at: from); ids.insert(id, at: to)
+    return ids + all.map(\.id).filter { !ids.contains($0) }
+  }
+}
+
+enum BrowsingDefaults {
+  /// A type or date filter without search words lists files; newest first is more useful than A–Z.
+  static func addingNewestSort(_ query:String) -> String {
+    let tokens=SearchQueryOptions.tokens(query)
+    let typed=tokens.contains {["type:","is:","kind:","dm:","modified:"].contains(where:$0.lowercased().hasPrefix)} && !tokens.contains {$0.lowercased().hasPrefix("dm:>") || $0.lowercased().hasPrefix("modified:>")}
+    let words=tokens.contains {!SearchQueryOptions.isFilter($0)}
+    guard typed,!words,SearchQueryOptions.value("sort",in:query)==nil,InstalledApps.searchWords(query)==nil else {return query}
+    return SearchQueryOptions.setting("sort","new",in:query)
   }
 }
 
@@ -265,7 +546,7 @@ struct DisplayPreferences: Codable, Equatable {
   var debounceMs = 0
   var nameColumnWidth = 240.0
   var showQuickFilters = true
-  var autoCatchUpMinutes = 15
+  var autoCatchUpMinutes = 30
   var themeAccent = AppTheme().accent
   var themeAccent2 = AppTheme().accent2
   var themeTint = AppTheme().tint
@@ -273,6 +554,9 @@ struct DisplayPreferences: Codable, Equatable {
   var gradientOutlines = AppTheme().gradient
   private var themeVersion = 2
   var hiddenFilters: [String] = []
+  var customFilters:[CustomFilter]=[]
+  /// Chip ids in the user's order; chips missing here keep their default place at the end.
+  var filterOrder: [String] = []
   var theme: AppTheme { AppTheme(accent:themeAccent,accent2:themeAccent2,tint:themeTint,radius:themeRadius,gradient:gradientOutlines) }
   mutating func apply(_ theme: AppTheme) {
     themeAccent = theme.accent; themeAccent2 = theme.accent2; themeTint = theme.tint; themeRadius = theme.radius; gradientOutlines = theme.gradient
@@ -280,7 +564,7 @@ struct DisplayPreferences: Codable, Equatable {
   init() {}
   enum CodingKeys: String, CodingKey {
     case appearance, compact, showPath, showType, showSize, showModified, showIcons, stripedRows, groupResults, habitRanking, rememberHistory, fontSize, debounceMs, nameColumnWidth, showQuickFilters, autoCatchUpMinutes
-    case themeVersion, themeAccent, themeAccent2, themeTint, themeRadius, gradientOutlines, hiddenFilters
+    case themeVersion, themeAccent, themeAccent2, themeTint, themeRadius, gradientOutlines, hiddenFilters, filterOrder, customFilters
   }
   init(from decoder: Decoder) throws {
     self.init(); let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -310,11 +594,15 @@ struct DisplayPreferences: Codable, Equatable {
     if !c.contains(.themeVersion), theme == AppTheme(accent: "5B57D9", accent2: "12B5CB", tint: 4, radius: 8, gradient: true) {
       apply(AppTheme())
     }
-    hiddenFilters = Array((try c.decodeIfPresent([String].self, forKey: .hiddenFilters) ?? []).prefix(32))
+    hiddenFilters = Array((try c.decodeIfPresent([String].self, forKey: .hiddenFilters) ?? []).prefix(64))
+    var seen=Set<UUID>()
+    let saved=(try? c.decode([CustomFilter].self,forKey:.customFilters)) ?? []
+    customFilters=Array(saved.prefix(CustomFilter.limit).compactMap(\.validated).filter{seen.insert($0.id).inserted})
+    filterOrder = Array((try c.decodeIfPresent([String].self, forKey: .filterOrder) ?? []).prefix(64))
   }
   static let key = "displayPreferences.v1"
   static func load(_ defaults: UserDefaults = .standard) -> Self {
-    guard let data = defaults.data(forKey:key), data.count < 8192,
+    guard let data = defaults.data(forKey:key), data.count < 20*1024,
           let value = try? JSONDecoder().decode(Self.self,from:data),
           ["system","light","dark"].contains(value.appearance),
           (12...17).contains(value.fontSize), [0,60,120,200,350].contains(value.debounceMs),
@@ -380,4 +668,44 @@ struct SearchPalette {
   /// Fill behind white text: both ends stay dark enough.
   var fill: LinearGradient { LinearGradient(colors:[selection,Self.color(AppTheme.readable(theme.gradient ? theme.accent2 : theme.accent,on:"FFFFFF"))],startPoint:.leading,endPoint:.trailing) }
   var edge: LinearGradient { LinearGradient(colors:[glow,Self.color(theme.accent2)],startPoint:.topLeading,endPoint:.bottomTrailing) }
+}
+
+struct AppLeftovers {
+  enum Group:String,Codable {case junk="Junk",privateData="Private data"}
+  struct Candidate:Equatable,Identifiable {
+    let path:String
+    let group:Group
+    var id:String {path}
+  }
+  static func validID(_ value:String) -> Bool {
+    value.utf8.count<=255 && value.range(of:#"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#,options:.regularExpression) != nil
+  }
+  static func candidates(bundleID:String,name:String,teamID:String?,home:String,entries:[String:[String]]=[:],appGroups:Set<String>=[]) -> [Candidate] {
+    guard validID(bundleID) else {return []}
+    let cleanName=name.trimmingCharacters(in:.whitespacesAndNewlines)
+    let validName=cleanName.count>=4 && cleanName.utf8.count<=255 && !cleanName.contains("/") && cleanName.rangeOfCharacter(from:.controlCharacters)==nil
+    let names=Array(Set([bundleID]+(validName ? [cleanName] : []))).sorted()
+    var result:[Candidate]=[]
+    func add(_ folder:String,_ names:[String],_ group:Group) {
+      for name in names where !name.contains("/") && name != "." && name != ".." {
+        result.append(Candidate(path:URL(fileURLWithPath:home).appendingPathComponent("Library/\(folder)/\(name)").path,group:group))
+      }
+    }
+    add("Caches",[bundleID],.junk);add("Logs",names,.junk)
+    add("Saved Application State",[bundleID+".savedState"],.junk)
+    for folder in ["HTTPStorages","WebKit"] {add(folder,[bundleID],.junk)}
+    add("Cookies",[bundleID+".binarycookies"],.junk)
+    add("Application Support",names,.privateData)
+    for folder in ["Containers","Application Scripts"] {add(folder,[bundleID],.privateData)}
+    add("Preferences",[bundleID+".plist"],.privateData)
+    add("Preferences/ByHost",(entries["Preferences/ByHost"] ?? []).filter {value in
+      guard value.hasPrefix(bundleID+"."),value.hasSuffix(".plist") else {return false}
+      return UUID(uuidString:String(value.dropFirst(bundleID.count+1).dropLast(6))) != nil
+    },.privateData)
+    add("LaunchAgents",(entries["LaunchAgents"] ?? []).filter {$0 == bundleID+".plist" || ($0.hasPrefix(bundleID+".") && $0.hasSuffix(".plist"))},.privateData)
+    if let teamID,teamID.range(of:#"^[A-Z0-9]{10}$"#,options:.regularExpression) != nil {
+      add("Group Containers",(entries["Group Containers"] ?? []).filter {$0.hasPrefix(teamID+".") && validID($0) && appGroups.contains($0)},.privateData)
+    }
+    return result
+  }
 }

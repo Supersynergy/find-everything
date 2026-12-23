@@ -17,6 +17,13 @@ const development=[
  ['(Dokumente neueste zuerst)','type:doc sort:new'],
  ['(PDFs im Ordner "/Users/me/Project (copy)")','ext:pdf in:"/Users/me/Project (copy)"'],
  ['(Dateien mit Namen "Q4 Bericht")','name:"Q4 Bericht"'],
+ ['(PDFs heute erstellt)','ext:pdf dc:today'],
+ ['dc:7d (PDFs heute erstellt)','dc:7d ext:pdf'],
+ ['(PDFs heute erstellt) created:4h','ext:pdf created:4h'],
+ ['dc:7d (PDFs named "Invoice dc:old" heute erstellt)','dc:7d ext:pdf name:"Invoice dc:old"'],
+ ['(documents modified in the last 2 weeks)','type:doc dm:2w'],
+ ['(PDFs in den letzten 4 Stunden erstellt)','ext:pdf dc:4h'],
+ ['Q4 dm:14d (PDFs created in the last 7 days)','Q4 dm:14d ext:pdf dc:7d'],
 ];
 const validation=[
  ['(images smaller than 500 KB)','type:image size:<500k'],
@@ -35,6 +42,8 @@ test('ambiguous or malformed file clauses cannot introduce query operators',()=>
  for(const q of ['(PDFs größer als 10 elephants)','(Bilder und Videos)','(Dateien favorites:true)','(PDFs im Ordner "relative")','(PDFs (neu))'])assert.throws(()=>normalizeQuery(q),q);
  assert.equal(normalizeQuery('(kurze düstere Lasersounds)'),'type:audio duration:<1s sound:"dark eerie laser sound effect"');
  assert.equal(normalizeQuery('PDFs größer als 10 MB'),'PDFs größer als 10 MB','normal filename text stays literal');
+ assert.equal(normalizeQuery('PDFs heute erstellt "(PDFs heute erstellt)" dc:7d case:yes'),'PDFs heute erstellt "(PDFs heute erstellt)" dc:7d case:yes');
+ assert.throws(()=>normalizeQuery('(PDFs heute erstellt in den letzten 4 Stunden erstellt)'),/one dc/);
 });
 
 test('natural clauses use real indexed properties, folder boundaries and favorites without changing the index',()=>{
@@ -48,11 +57,14 @@ test('natural clauses use real indexed properties, folder boundaries and favorit
   writeFileSync(path.join(sibling,'invoice.pdf'),'other');
   const old=new Date(Date.now()-30*86400000);utimesSync(path.join(folder,'old.pdf'),old,old);
   run('index',root,'--name','demo');run('prepare','--index','demo');run('properties','--index','demo');run('favorites','add',path.join(folder,'invoice.pdf'));
+  if(process.platform==='darwin')run('properties','--created','--index','demo');
   const database=path.join(env.FE_DATA_DIR,'search-demo.sqlite'),db=new Database(database);db.exec("UPDATE files SET size=NULL WHERE name='old.pdf'");db.close();
   const files=[database,path.join(env.FE_DATA_DIR,'index-demo.txt')],before=files.map(f=>[statSync(f).size,statSync(f).mtimeMs]);
   for(const [natural,explicit]of [
    ['(PDFs größer als 10 Bytes)','ext:pdf size:>10b'],
    ['(PDFs aus den letzten 7 Tagen)','ext:pdf dm:7d'],
+   ['(documents modified in the last 2 weeks)','type:doc dm:2w'],
+   ...(process.platform==='darwin'?[['(PDFs heute erstellt)','ext:pdf dc:today']]:[]),
    ['(favorisierte PDFs mindestens 10 Bytes)','ext:pdf favorites:true size:>=10b'],
    [`(PDFs im Ordner ${JSON.stringify(folder+'/')})`,`ext:pdf in:${JSON.stringify(folder+'/')}`],
    ['(Dateien mit Namen "Q4 Bericht")','name:"Q4 Bericht"'],

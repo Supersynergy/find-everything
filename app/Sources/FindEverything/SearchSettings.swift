@@ -8,7 +8,7 @@ struct SearchOptionsView: View {
   @State private var page = "Appearance"
   @State private var openingExtension = ""
   @State private var openingError:String?
-  private let pages = ["Appearance","Search","Opening","Indexes","Audio","Help"]
+  private let pages = ["Appearance","Search","Opening","Indexes","Audio","Uninstalled","Help"]
   private var palette: SearchPalette { .forScheme(scheme) }
   var body: some View {
     VStack(alignment:.leading,spacing:12) {
@@ -84,6 +84,7 @@ struct SearchOptionsView: View {
     case "Opening": opening
     case "Indexes": indexes
     case "Audio": audio
+    case "Uninstalled": UninstalledSettings()
     default: help
     }
   }
@@ -124,6 +125,7 @@ struct SearchOptionsView: View {
       Text("Local only, shared with Raycast. Recent repeated selections help matching files, decay over time and never override explicit sorting. Typed searches alone do not train ranking.").font(.caption).foregroundStyle(palette.muted)
       Toggle("Group pinned and recent results",isOn:$m.display.groupResults).disabled(!m.display.habitRanking)
       Toggle("Remember new searches",isOn:$m.display.rememberHistory)
+      Text("With history on, multiple open search tabs are restored after quitting. ⌘T opens a tab, ⌘W closes it, ⌘⇧T reopens it.").font(.caption).foregroundStyle(palette.muted)
       Divider()
       Text("Visible results").fontWeight(.semibold)
       Text("The filter bar offers Literal text, Case and Whole words. Literal text preserves ! | * ( ) quotes, emoji and backslashes. Saved searches retain these options.").font(.caption).foregroundStyle(palette.muted)
@@ -201,7 +203,7 @@ struct SearchOptionsView: View {
         Text("Every 30 min").tag(30)
         Text("Every 60 min").tag(60)
       }
-      Text("Runs non-blocking in the background (~1–3s across active folders) and writes zero bytes to disk when nothing changed.").font(.caption).foregroundStyle(palette.muted)
+      Text("Default: every 30 min (low-wear). Scans active folders in ~2–4s and writes zero bytes to disk when nothing changed.").font(.caption).foregroundStyle(palette.muted)
       HStack {Button("Prepare fast search") {m.showOptions=false;m.prepareLookup()};Button("Cache file size and date") {m.showOptions=false;m.prepareLookup(properties:true)}}.disabled(m.indexing)
       Button("Combine saved indexes") {m.showOptions=false;m.combineLookups()}.disabled(m.indexing)
       Button("Merge saved changes (resume)") {m.showOptions=false;m.compactSavedIndex()}.disabled(m.indexing)

@@ -50,7 +50,7 @@ struct ResultFiltersView: View {
         ColumnFilterRow(column:column).id(column)
         HStack(spacing:16) {
           Button("Literal text") {m.query="literal:"+SearchQueryOptions.quoted(m.query);m.onQueryChange(m.query)}.disabled(m.query.isEmpty).help("Search the entire current text literally, including punctuation and operators")
-          Picker("Case",selection:Binding(get:{SearchQueryOptions.value("case",in:m.query) ?? "smart"},set:{m.setQueryOption("case",$0)})) {
+          Picker("Case",selection:Binding(get:{SearchQueryOptions.value("case",in:m.query) ?? "smart"},set:{m.setQueryOption("case",SearchQueryOptions.caseOption($0))})) {
             Text("Smart").tag("smart");Text("Match").tag("yes");Text("Ignore").tag("no")
           }.frame(width:155)
           Toggle("Whole words",isOn:Binding(get:{SearchQueryOptions.value("word",in:m.query)=="yes"},set:{m.setQueryOption("word",$0 ? "yes" : nil)}))
@@ -70,23 +70,27 @@ struct ColumnFilterRow: View {
   @EnvironmentObject var m:Model
   @Environment(\.colorScheme) private var scheme
   let column:ResultColumn
+  var attribute:FilterAttribute? = nil
   @State private var draft=""
   @State private var validationError:String?
   @FocusState private var editing:Bool
   private var palette:SearchPalette {.forScheme(scheme)}
-  private var customKey:String {column == .type ? "ext" : column.key}
+  private var customKey:String {attribute?.key ?? (column == .type ? "ext" : column.key)}
+  private var presets:[(String,String)] {attribute == .ext ? [] : attribute?.presets ?? column.presets}
+  private var presetKey:String {attribute == .dc ? customKey : column.key}
   private var fieldTitle:String {
+    if let attribute {return attribute.label}
     switch column {case .name:return "Filename contains";case .path:return "Folder or path contains";case .type:return "Extensions · mp3, wav, flac";case .size:return "Size · 1m..10m or >=500k";case .modified:return "Changed within · 14d"}
   }
   var body:some View {
     VStack(alignment:.leading,spacing:7) {
-      if !column.presets.isEmpty {
+      if !presets.isEmpty {
         ScrollView(.horizontal,showsIndicators:false) {
           HStack(spacing:6) {
-            ForEach(column.presets,id:\.1) {preset in
-              choice(preset.0,selected:SearchQueryOptions.value(column.key,in:m.query)==preset.1) {
-                if column == .type {m.query=SearchQueryOptions.setting("ext",nil,in:m.query)}
-                m.setQueryOption(column.key,preset.1)
+            ForEach(presets,id:\.1) {preset in
+              choice(preset.0,selected:SearchQueryOptions.value(presetKey,in:m.query)==preset.1) {
+                if column == .type && attribute == nil {m.query=SearchQueryOptions.setting("ext",nil,in:m.query)}
+                m.setQueryOption(presetKey,preset.1); if attribute != nil {m.focusSearch()}
                 draft=SearchQueryOptions.unquoted(SearchQueryOptions.value(customKey,in:m.query))
               }
             }
@@ -98,8 +102,13 @@ struct ColumnFilterRow: View {
         TextField("",text:$draft).textFieldStyle(.roundedBorder).focused($editing).accessibilityLabel(fieldTitle).onSubmit {apply()}
         Button("Apply") {apply()}.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
         if column == .path {Button("Selected folder") {if let item=m.currentItem {m.searchInFolder(item.path);draft=SearchQueryOptions.unquoted(SearchQueryOptions.value("in",in:m.query))}}.disabled(m.currentItem==nil)}
-        Button("Clear") {m.query=column.clearing(in:m.query);m.onQueryChange(m.query);draft=""}.disabled(column.filters(in:m.query).isEmpty).accessibilityLabel("Clear \(column.title) filter row")
+        Button("Clear") {
+          if attribute != nil {m.setQueryOption(customKey,nil);m.focusSearch()}
+          else {m.query=column.clearing(in:m.query);m.onQueryChange(m.query)}
+          draft=""
+        }.disabled(attribute == nil ? column.filters(in:m.query).isEmpty : SearchQueryOptions.value(customKey,in:m.query)==nil).accessibilityLabel("Clear \(attribute?.label ?? column.title) filter row")
       }
+      if attribute == .dc {Text("Uses cached creation dates. To check more files, run fe properties --created --index \(m.scope.rawValue).").font(.caption).foregroundStyle(palette.muted).textSelection(.enabled)}
       if let error=validationError ?? m.errorMessage {Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)}
     }.onAppear {draft=SearchQueryOptions.unquoted(SearchQueryOptions.value(customKey,in:m.query))}
       .onChange(of:SearchQueryOptions.value(customKey,in:m.query)) {value in
@@ -111,18 +120,23 @@ struct ColumnFilterRow: View {
   private func choice(_ title:String,selected:Bool,action:@escaping()->Void) -> some View {
     Button(action:action) {
       HStack(spacing:4) {if selected {Image(systemName:"checkmark").font(.system(size:9,weight:.bold))};Text(title)}
-    }.buttonStyle(.bordered).tint(selected ? palette.selection : nil)
+    }.buttonStyle(.bordered).tint(selected ? palette.selection : nil).accessibilityLabel(title)
   }
   private func apply() {
     var value=draft.trimmingCharacters(in:.whitespacesAndNewlines)
     guard !value.isEmpty else {return}
-    if column == .type {
+    if customKey == "ext" {
       guard let extensions=SearchQueryOptions.extensionFilter(value) else {validationError="Use extensions such as mp3, wav or flac";return}
       value=extensions;draft=extensions.replacingOccurrences(of:";",with:", ")
-      m.query=ResultColumn.type.clearing(in:m.query)
+      if attribute == nil {m.query=ResultColumn.type.clearing(in:m.query)}
+    }
+    if attribute == .dc {
+      guard let window=SearchQueryOptions.creationWindow(value) else {validationError="Use today, 4h, 7d, or a date window such as >2w";return}
+      value=window
     }
     validationError=nil
     m.setQueryOption(customKey,column == .name || column == .path ? SearchQueryOptions.quoted(value) : value)
     editing=false
+    if attribute != nil {m.focusSearch()}
   }
 }

@@ -51,13 +51,17 @@ private final class ResultTableView:NSTableView {
   var drillIntoFolder:((Int)->Bool)?
   var shiftSelectRow:((Int)->Bool)?
   var cmdToggleRow:((Int)->Bool)?
+  /// Clicks on a block marker at the top of a row fold that block instead of selecting the row.
+  var sectionClick:((Int,CGFloat)->Bool)?
   override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
   override func mouseDown(with event:NSEvent) {
     if let window, window.isVisible {
       if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
       if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
     }
-    let row=row(at:convert(event.locationInWindow,from:nil))
+    let point=convert(event.locationInWindow,from:nil)
+    let row=row(at:point)
+    if row>=0,sectionClick?(row,point.y-rect(ofRow:row).minY)==true {return}
     if row>=0,beginMouseSelection?(row)==false {return}
     let mods=event.modifierFlags.intersection([.command,.shift,.control,.option])
     if row>=0,event.clickCount==1,mods==[.option],drillIntoFolder?(row)==true {return}
@@ -93,6 +97,14 @@ struct VirtualResultTable: NSViewRepresentable {
     table.dataSource = context.coordinator; table.delegate = context.coordinator
     table.target=context.coordinator;table.doubleAction=#selector(Coordinator.openDoubleClicked(_:))
     table.menuForRow = {[weak coordinator=context.coordinator] row in coordinator?.menu(row:row)}
+    table.sectionClick = {[weak coordinator=context.coordinator] row,offset in
+      guard let coordinator else {return false}
+      let markers=coordinator.parent.m.sectionMarkers(at:coordinator.window.global(row))
+      let slot=Int(offset/ResultSectionMarker.height)
+      guard slot>=0,slot<markers.count else {return false}
+      if case .group(let id,_,_,_,_) = markers[slot] {coordinator.parent.m.toggleSection(id)}
+      return true
+    }
     table.beginMouseSelection = {[weak coordinator=context.coordinator] row in
       coordinator.map{$0.parent.m.beginMouseSelection($0.window.global(row))} ?? false
     }
@@ -134,7 +146,8 @@ struct VirtualResultTable: NSViewRepresentable {
     var parent: VirtualResultTable
     private var observation:NSObjectProtocol?
     private weak var surface:ResultScrollSurface?
-    private var identity = -1, revision = -1, keyboard = -1
+    private var identity = -1, revision = -1, keyboard = -1, sections = -1
+    private var markerCounts:[Int:Int]=[:]
     private var narrow = false
     private var selected = -1, display: DisplayPreferences?, pins: [String] = []
     private var selection=IndexSet()
@@ -152,6 +165,9 @@ struct VirtualResultTable: NSViewRepresentable {
       }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { window.count }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+      tableView.rowHeight + CGFloat(markerCounts[window.global(row)] ?? 0) * ResultSectionMarker.height
+    }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
       let row=window.global(row)
       let id = NSUserInterfaceItemIdentifier("result-row")
@@ -222,6 +238,7 @@ struct VirtualResultTable: NSViewRepresentable {
         menu.addItem(menuItem("Compress") {m.compress(result.path)})
         menu.addItem(menuItem("Get Info") {m.getInfo(result.path)})
         menu.addItem(menuItem("Move to Trash") {m.trash(result.path)})
+        if m.canUninstallApplication(result.path) {menu.addItem(menuItem("Uninstall…") {m.reviewUninstall(result.path)})}
       }
       return menu
     }
@@ -285,6 +302,8 @@ struct VirtualResultTable: NSViewRepresentable {
       updating = true; defer { updating = false }
       let model = parent.m
       let oldOffset=window.offset
+      let sectionsChanged=sections != model.sectionRevision
+      if sectionsChanged {sections=model.sectionRevision;markerCounts=model.sectionLayout.mapValues(\.count)}
       if identity != model.resultIdentity {window.offset=0}
       window.include(keyboard != model.keyboardSelection ? model.selected : window.offset,total:model.resultCount)
       let shifted=oldOffset != window.offset
@@ -294,6 +313,8 @@ struct VirtualResultTable: NSViewRepresentable {
       if identity != model.resultIdentity || shifted {
         identity = model.resultIdentity; table.reloadData(); scroll.contentView.scroll(to: .zero)
       } else if table.numberOfRows != window.count { table.noteNumberOfRowsChanged() }
+      // Block markers sit within the first rows; only those heights can change when a block folds.
+      if sectionsChanged,window.offset<128 {table.noteHeightOfRows(withIndexesChanged:IndexSet(integersIn:0..<min(window.count,128-window.offset)))}
       let contentChanged = narrow != parent.narrow || revision != model.virtualRevision || display != model.display || pins != model.pinnedPaths
       let selectionChanged = selected != model.selected || selection != model.selectedRows
       if contentChanged || selectionChanged {

@@ -373,105 +373,212 @@ struct ScopePickerPopover: View {
   }
 }
 
-struct QuickFilterChip: Identifiable {
-  let id: String
-  let label: String
-  let icon: String
-  let key: String
-  let value: String
-  static let all: [QuickFilterChip] = [
-    QuickFilterChip(id: "recent", label: "Newest", icon: "clock", key: "sort", value: "new"),
-    QuickFilterChip(id: "today", label: "Today", icon: "sun.max", key: "dm", value: "today"),
-    QuickFilterChip(id: "week", label: "7 Days", icon: "calendar", key: "dm", value: "7d"),
-    QuickFilterChip(id: "app", label: "Apps", icon: "square.grid.2x2", key: "type", value: "app"),
-    QuickFilterChip(id: "doc", label: "Docs", icon: "doc.text", key: "type", value: "doc"),
-    QuickFilterChip(id: "image", label: "Images", icon: "photo", key: "type", value: "image"),
-    QuickFilterChip(id: "audio", label: "Audio", icon: "waveform", key: "type", value: "audio"),
-    QuickFilterChip(id: "video", label: "Video", icon: "film", key: "type", value: "video"),
-    QuickFilterChip(id: "code", label: "Code", icon: "chevron.left.forwardslash.chevron.right", key: "type", value: "code"),
-    QuickFilterChip(id: "zip", label: "Archives", icon: "archivebox", key: "type", value: "zip"),
-    QuickFilterChip(id: "model", label: "Models", icon: "cpu", key: "type", value: "model"),
-    QuickFilterChip(id: "large", label: ">100 MB", icon: "externaldrive", key: "size", value: ">100m"),
-    QuickFilterChip(id: "biggest", label: "Largest", icon: "arrow.up.circle", key: "sort", value: "big"),
-    QuickFilterChip(id: "stale", label: "Stale >90d", icon: "clock.arrow.circlepath", key: "dm", value: ">90d"),
-  ]
+struct QuickFilterBar: View {
+  @EnvironmentObject var m:Model
+  static func isVisible(_ display:DisplayPreferences) -> Bool {display.showQuickFilters}
+  var body:some View {
+    // Words, selection changes and arriving pages do not change the filters.
+    let filters=SearchQueryOptions.tokens(m.query).filter(SearchQueryOptions.isFilter).joined(separator:" ")
+    FilterStrip(m:m,filters:filters,display:m.display,normalized:m.showingCurrentResults ? m.normalizedFilterTokens : "").equatable()
+  }
 }
 
-struct QuickFilterBar: View {
-  @EnvironmentObject var m: Model
-  @Environment(\.colorScheme) var scheme
-  private var palette: SearchPalette { .forScheme(scheme) }
-
-  @State private var hovered: String?
-  static func isVisible(_ display: DisplayPreferences) -> Bool {
-    display.showQuickFilters && QuickFilterChip.all.contains { !display.hiddenFilters.contains($0.label) }
+private struct FilterStrip:View,Equatable {
+  let m:Model
+  let filters:String
+  let display:DisplayPreferences
+  let normalized:String
+  nonisolated static func ==(lhs:Self,rhs:Self) -> Bool {
+    lhs.m === rhs.m && lhs.filters==rhs.filters && lhs.display==rhs.display && lhs.normalized==rhs.normalized
   }
-
-  private func isActive(_ chip: QuickFilterChip) -> Bool {
-    guard let current = SearchQueryOptions.value(chip.key, in: m.query)?.lowercased() else { return false }
-    return current == chip.value.lowercased()
-  }
-
-  private var hasAnyFilter: Bool {
-    QuickFilterChip.all.contains(where: isActive)
-      || SearchQueryOptions.value("in", in: m.query) != nil
-      || SearchQueryOptions.value("favorites", in: m.query) == "true"
-  }
-
-  var body: some View {
-    HStack(spacing: 6) {
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 5) {
-          let visible = QuickFilterChip.all.filter { !m.display.hiddenFilters.contains($0.label) }
-          ForEach(visible) { chip in
-            if chip.id != visible.first?.id && ["app", "large"].contains(chip.id) { Divider().frame(height:14) }
-            let active = isActive(chip)
-            Button {
-              m.toggleQuickFilter(key: chip.key, value: chip.value)
-            } label: {
-              HStack(spacing: 4) {
-                Image(systemName: chip.icon)
-                  .font(.system(size: 9.5, weight: .medium))
-                Text(chip.label)
-                  .font(.system(size: 11, weight: active ? .semibold : .regular))
-              }
-              .padding(.horizontal, 6).frame(height: 25)
-              .background(active ? palette.selection : (hovered == chip.id ? palette.surface : .clear), in:RoundedRectangle(cornerRadius:6))
-              .foregroundStyle(active ? Color.white : palette.muted)
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { over in hovered = over ? chip.id : (hovered == chip.id ? nil : hovered) }
-            .accessibilityAddTraits(active ? .isSelected : [])
-            .accessibilityLabel("Filter: \(chip.label)")
-          }
-        }
-        .padding(.vertical, 1)
-      }
-
-      if hasAnyFilter {
-        Button {
-          m.clearActiveFilters()
-        } label: {
-          HStack(spacing: 3) {
-            Image(systemName: "xmark.circle.fill")
-              .font(.system(size: 10))
-            Text("Reset")
-              .font(.system(size: 10.5, weight: .medium))
-          }
-          .padding(.horizontal, 7)
-          .padding(.vertical, 3)
-          .background(palette.surface)
-          .foregroundStyle(palette.muted)
-          .cornerRadius(10)
-          .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .help("Clear active quick filters and keep your search words")
-      }
+  @Environment(\.colorScheme) private var scheme
+  @State private var editor:FilterAttribute?
+  @State private var hovered:String?
+  @State private var naming=false
+  private var palette:SearchPalette {.forScheme(scheme)}
+  private var tokens:[String] {FilterAttribute.savedTokens(in:filters)}
+  private var presets:[QuickFilterChip] {
+    QuickFilterChip.arranged(order:display.filterOrder,hidden:display.hiddenFilters,custom:display.customFilters).filter {chip in
+      chip.id.hasPrefix("custom-") || SearchQueryOptions.value(chip.key,in:filters)?.lowercased() != chip.value.lowercased()
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 5)
-    .background(palette.paper)
+  }
+
+  var body:some View {
+    VStack(alignment:.leading,spacing:4) {
+      HStack(spacing:6) {
+        addMenu
+        // Lay out one row of controls and context menus, not three competing copies.
+        let width=fullWidth
+        GeometryReader {space in
+          ScrollView(.horizontal,showsIndicators:true) {chips(short:space.size.width<width)}
+        }.frame(height:27)
+        if !tokens.isEmpty {
+          Button {m.clearActiveFilters();m.focusSearch()} label:{Image(systemName:"xmark.circle").frame(width:20,height:24)}
+            .buttonStyle(.plain).foregroundStyle(palette.muted).accessibilityLabel("Clear active filters").help("Clear active filters, keep search words")
+        }
+      }
+      if !normalized.isEmpty {
+        Text("Filters: "+normalized).font(.caption).foregroundStyle(palette.muted).textSelection(.enabled)
+      }
+    }.padding(.horizontal,14).padding(.vertical,5).background(palette.paper)
+      .sheet(isPresented:$naming) {SaveCurrentFiltersForm {naming=false;m.focusSearch()}.environmentObject(m)}
+  }
+
+  private func choose(_ attr:FilterAttribute,_ value:String) {
+    editor=nil;m.setQueryOption(attr.key,value);m.focusSearch()
+  }
+  private var addMenu:some View {
+    Menu {
+      Menu("Type") {ForEach(ResultColumn.type.presets,id:\.1) {preset in Button(preset.0){choose(.type,preset.1)}}}
+      Menu("Size") {ForEach(ResultColumn.size.presets,id:\.1) {preset in Button(preset.0){choose(.size,preset.1)}};Divider();Button("Custom size…"){editor = .size}}
+      Menu("Modified") {ForEach(ResultColumn.modified.presets,id:\.1) {preset in Button(preset.0){choose(.dm,preset.1)}};Divider();Button("Custom range…"){editor = .dm}}
+      Menu("Created") {ForEach(FilterAttribute.dc.presets,id:\.1) {preset in Button(preset.0){choose(.dc,preset.1)}};Divider();Button("Custom range…"){editor = .dc}}
+      ForEach([FilterAttribute.ext,.in,.startwith,.endwith,.name]) {attr in Button(attr.label+"…"){editor=attr}}
+      Divider()
+      ForEach([FilterAttribute.hidden,.empty,.dupe,.favorites]) {attr in Button(attr.label) {if let value=attr.flag {choose(attr,value)}}}
+      Divider()
+      Button("Save current filters as…") {editor=nil;naming=true}.disabled(tokens.isEmpty || tokens.joined(separator:" ").utf8.count>256 || m.display.customFilters.count>=CustomFilter.limit)
+      if !m.display.hiddenFilters.isEmpty || !m.display.filterOrder.isEmpty {
+        Button("Restore Default Filter Bar") {m.display.hiddenFilters=[];m.display.filterOrder=[]}
+      }
+    } label:{Label("Filter",systemImage:"plus").font(.system(size:11,weight:.semibold)).fixedSize()}
+      .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Add filter").help("Add filter or save current filters")
+      .popover(isPresented:Binding(get:{editor != nil},set:{if !$0 {editor=nil}}),arrowEdge:.bottom) {
+        if let editor {filterEditor(editor).id(editor)}
+      }
+  }
+
+  private var fullWidth:CGFloat {
+    // Use the label font plus each button's icon, insets and gap. Scrolling still works
+    // when even the compact labels cannot fit (e.g. multiple saved filters).
+    let font=NSFont.systemFont(ofSize:11)
+    func width(_ s:String)->CGFloat {ceil((s as NSString).size(withAttributes:[.font:font]).width)}
+    let base=presets.reduce(CGFloat.zero){$0+width($1.label)+33}
+    return FilterAttribute.editable.reduce(base) {sum,attr in
+      guard let value=attr.value(in:filters) else {return sum}
+      return sum+min(200,width(attr.title(for:value))+12)+32
+    }
+  }
+
+  private func chips(short:Bool) -> some View {
+    HStack(spacing:short ? 3 : 5) {
+      // One child per ID: conditional ForEach content makes every layout expand all three variants.
+      ForEach(FilterAttribute.editable.compactMap {attr in attr.value(in:filters).map{(attr,$0)}},id:\.0) {attr,value in
+        activeChip(attr,value:value,short:short)
+      }
+      ForEach(presets) {chip in
+        presetChip(chip,custom:display.customFilters.first{$0.chipID==chip.id},short:short)
+      }
+    }.padding(.vertical,1).fixedSize(horizontal:true,vertical:false)
+  }
+
+  private func activeChip(_ attr:FilterAttribute,value:String,short:Bool) -> some View {
+    ActiveQueryFilterChip(m:m,attribute:attr,value:value,short:short,edit:{editor=attr},closeEditor:{editor=nil}).buttonStyle(.plain)
+  }
+
+  private func presetChip(_ chip:QuickFilterChip,custom:CustomFilter?,short:Bool) -> some View {
+    QuickFilterControl(m:m,filters:filters,chip:chip,custom:custom,short:short,hovered:hovered==chip.id)
+      .buttonStyle(.plain).onHover {hovered=$0 ? chip.id : hovered==chip.id ? nil : hovered}
+      .contextMenu {
+        Button("Move Left") {move(chip.id,by:-1)}
+        Button("Move Right") {move(chip.id,by:1)}
+        Button("Hide “\(chip.label)”") {m.display.hiddenFilters.append(custom == nil ? chip.label : chip.id)}
+        if let custom {
+          Button("Remove Saved Filter",role:.destructive) {
+            m.display.customFilters.removeAll{$0.id==custom.id}
+            m.display.hiddenFilters.removeAll{$0==chip.id};m.display.filterOrder.removeAll{$0==chip.id}
+          }
+        }
+      }
+  }
+  private func move(_ id:String,by delta:Int) {
+    m.display.filterOrder=QuickFilterChip.moving(id,by:delta,order:m.display.filterOrder,hidden:m.display.hiddenFilters,custom:m.display.customFilters)
+  }
+  private func filterEditor(_ attr:FilterAttribute) -> some View {
+    VStack(alignment:.leading,spacing:8) {
+      HStack {Text(attr.label).fontWeight(.semibold);Spacer();Button("Done") {editor=nil;m.focusSearch()}}
+      if let column=attr.column {
+        ColumnFilterRow(column:column,attribute:attr)
+      } else if attr == .sort {
+        ForEach(ResultColumn.allCases) {column in
+          HStack {Text(column.title);ForEach(column.sorts,id:\.1) {preset in Button(preset.0){choose(.sort,preset.1)}}}
+        }
+      } else {
+        Toggle(attr.label,isOn:Binding(get:{attr.value(in:m.query) != nil},set:{m.setQueryOption(attr.key,$0 ? attr.flag : nil)}))
+      }
+    }.padding(12).frame(width:455).foregroundStyle(palette.text).background(palette.surface)
+  }
+}
+
+struct ActiveQueryFilterChip:View {
+  let m:Model
+  @Environment(\.colorScheme) private var scheme
+  let attribute:FilterAttribute
+  let value:String
+  let short:Bool
+  let edit:()->Void
+  let closeEditor:()->Void
+  var body:some View {
+    let title=attribute.title(for:value),palette=SearchPalette.forScheme(scheme)
+    HStack(spacing:3) {
+      Button(action:edit) {
+        HStack(spacing:3){Text(title).lineLimit(1).truncationMode(.middle);Image(systemName:"chevron.down").font(.system(size:7,weight:.bold))}
+          .frame(maxWidth:short ? 135 : 200)
+      }.help(title).accessibilityLabel("Edit \(title)")
+      Button {closeEditor();m.setQueryOption(attribute.key,nil);m.focusSearch()} label:{Image(systemName:"xmark").font(.system(size:8,weight:.semibold)).frame(width:12,height:20)}
+        .accessibilityLabel("Remove \(attribute.label) filter")
+    }.font(.system(size:11,weight:.medium)).padding(.horizontal,6).frame(height:25)
+      .foregroundStyle(.white).background(palette.selection,in:RoundedRectangle(cornerRadius:6))
+  }
+}
+
+struct QuickFilterControl:View {
+  let m:Model
+  let filters:String
+  @Environment(\.colorScheme) private var scheme
+  let chip:QuickFilterChip
+  let custom:CustomFilter?
+  let short:Bool
+  let hovered:Bool
+  var body:some View {
+    let active=custom?.isActive(in:filters) == true,palette=SearchPalette.forScheme(scheme)
+    Button {
+      if let custom {m.query=custom.applying(to:m.query);m.onQueryChange(m.query,force:true);m.focusSearch()}
+      else {m.toggleQuickFilter(key:chip.key,value:chip.value)}
+    } label:{
+      HStack(spacing:4) {
+        Image(systemName:chip.icon).font(.system(size:9.5,weight:.medium))
+        Text(short ? chip.short : chip.label).font(.system(size:11)).lineLimit(1).fixedSize()
+      }.padding(.horizontal,short ? 4 : 6).frame(height:25)
+        .foregroundStyle(active ? Color.white : palette.muted)
+        .background(active ? palette.selection : hovered ? palette.surface : .clear,in:RoundedRectangle(cornerRadius:6))
+    }.accessibilityLabel("Filter: \(chip.label)").accessibilityAddTraits(active ? .isSelected : [])
+  }
+}
+
+struct SaveCurrentFiltersForm:View {
+  @EnvironmentObject var m:Model
+  @Environment(\.colorScheme) private var scheme
+  @State private var label=""
+  let close:()->Void
+  private var custom:CustomFilter? {CustomFilter(label:label,tokens:FilterAttribute.savedTokens(in:m.query))}
+  var body:some View {
+    let palette=SearchPalette.forScheme(scheme)
+    VStack(alignment:.leading,spacing:12) {
+      Text("Save current filters").font(.headline)
+      TextField("Filter name",text:$label).accessibilityLabel("Filter name")
+      Text("Search words are not saved. Use a name up to 64 bytes; filter tokens are limited to 256 bytes.")
+        .font(.caption).foregroundStyle(palette.muted)
+      HStack {
+        Spacer()
+        Button("Cancel",role:.cancel,action:close).keyboardShortcut(.cancelAction)
+        Button("Save") {
+          guard let custom,m.display.customFilters.count<CustomFilter.limit else {return}
+          var display=m.display
+          display.customFilters.append(custom);display.filterOrder.insert(custom.chipID,at:0)
+          m.display=display;close()
+        }.keyboardShortcut(.defaultAction).disabled(custom == nil || m.display.customFilters.count>=CustomFilter.limit)
+      }
+    }.padding(18).frame(width:370).foregroundStyle(palette.text).background(palette.surface)
   }
 }

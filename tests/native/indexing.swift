@@ -16,6 +16,11 @@ import SwiftUI
     precondition(IndexingProgress(phase:.prepare,bytesRead:100,totalBytes:100).percent == "99%","100% requires finalized SQLite indexes")
     precondition(IndexingProgress(phase:.complete).percent == "100%")
     precondition(IndexingProgress(phase:.prepare,files:12480,bytesRead:42,totalBytes:100,paused:true).activity == "Indexing paused")
+    let previous=LookupProgress(rows:12_200_000,bytesRead:122,totalBytes:960)
+    let current=LookupProgress(rows:12_300_000,bytesRead:123,totalBytes:960)
+    precondition(current.label=="12.3 M of ~96.0 M searchable")
+    precondition(current.eta(after:previous,seconds:1)=="~14 min")
+    precondition(current.eta(after:current,seconds:1)==nil)
     do {var bad=IndexingProgressDecoder();_=try bad.append(Data(repeating:120,count:65537));fatalError("Oversized progress accepted")} catch {}
     do {var bad=IndexingProgressDecoder();_=try bad.append(Data("{\"phase\":\"scan\",\"files\":-1,\"paused\":false}\n".utf8));fatalError("Invalid count accepted")} catch {}
     print("Indexing footer: bounded incremental decoding, unknown/known totals, true completion and paused labels pass")

@@ -61,7 +61,7 @@ export async function serveLiveWorker(value:unknown):Promise<void>{
   if(value!==null&&(!Array.isArray(value)||value.length>64||!value.every(n=>typeof n==='string')))throw new Error('Invalid live scopes');
   const names=value===null?undefined:(value as string[]).map(validateName);
   // Only the search reader writes its accelerator; the watcher owns the journal.
-  const stop=await startLive(names,300,()=>false),owner=process.ppid;
+  const stop=await startLive(names,300,false),owner=process.ppid;
   process.once('exit',stop);
   process.stdin.once('end',()=>{stop();process.exit(0);});process.stdin.resume();
   const timer=setInterval(()=>{try{if(process.ppid!==owner)throw new Error('Owner exited');process.kill(owner,0);}catch{stop();process.exit(0);}},1000);

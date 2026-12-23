@@ -24,7 +24,7 @@ export function contentBucketSql(pq:ParsedQuery):string {
     return 'WHEN ('+lengths.map(n=>`substr(f.nameKey,-${n}) IN (`+t.extensions.filter(ext=>ext.length+1===n).map(ext=>`'.${ext}'`).join(',')+')').join(' OR ')+') THEN '+t.priority;
   }).join(' ')+' ELSE 4 END';
 }
-export function learningContext(pq:ParsedQuery){return !pq.fuzzy.length&&!pq.constraints.length&&!pq.semantic&&!pq.content&&!pq.sizeFilter&&!pq.dmFilter&&!pq.mediaFilters.length?'':JSON.stringify([rankText(pq),pq.constraints,pq.semantic,pq.content,pq.sizeFilter,pq.dmFilter,pq.mediaFilters,pq.favorites!==undefined]);}
+export function learningContext(pq:ParsedQuery){return !pq.fuzzy.length&&!pq.constraints.length&&!pq.semantic&&!pq.content&&!pq.sizeFilter&&!pq.dmFilter&&!pq.dcFilter&&!pq.mediaFilters.length?'':JSON.stringify([rankText(pq),pq.constraints,pq.semantic,pq.content,pq.sizeFilter,pq.dmFilter,pq.mediaFilters,pq.favorites!==undefined,...(pq.dcFilter?[pq.dcFilter]:[])]);}
 export function relevanceScore(p:string,pq:ParsedQuery,boost=0){
   const name=path.basename(p.replace(/\/$/,'' )).toLowerCase(),terms=groups(pq),phrase=rankText(pq),stem=name.slice(0,name.length-path.extname(name).length);
   const lexical=!terms.length?0:name===phrase||stem===phrase?0:phrase&&!phrase.includes('|')&&name.startsWith(phrase)?1:terms.every(g=>g.some(t=>name.includes(t)))?2:3;

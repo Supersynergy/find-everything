@@ -76,15 +76,98 @@ struct FEItem: Identifiable, Hashable {
 
 @MainActor
 final class Model: ObservableObject {
-  @Published var display = DisplayPreferences.load() { didSet { AppTheme.current = display.theme; if display != oldValue { display.persist(); if display.autoCatchUpMinutes != oldValue.autoCatchUpMinutes { schedulePeriodicCatchUp() } } } }
+  private let displayDefaults:UserDefaults
+  init(displayDefaults:UserDefaults = .standard) {
+    self.displayDefaults=displayDefaults
+    display=DisplayPreferences.load(displayDefaults)
+    tabs=[SearchTab(id:activeTab,query:"",scope:scope.rawValue,contents:viewOptions.includeFileContents)]
+  }
+  @Published var display:DisplayPreferences { didSet { AppTheme.current = display.theme; if display != oldValue { if !display.rememberHistory {discardTabHistory()}; display.persist(displayDefaults); if display.autoCatchUpMinutes != oldValue.autoCatchUpMinutes { schedulePeriodicCatchUp() } } } }
   @Published var viewOptions=SearchViewOptions.load() {didSet {
-    guard viewOptions != oldValue else {return};viewOptions.persist()
+    guard !switchingTab,viewOptions != oldValue else {return};viewOptions.persist()
     resultCache.budget=resultBudget
     if viewOptions.needsSearchRefresh(comparedTo:oldValue) {onQueryChange(query)}
   }}
   @Published var openingPreferences=OpeningPreferences.load() {didSet {if openingPreferences != oldValue {openingPreferences.persist()}}}
   @Published var savedSearches = SavedSearch.load()
   @Published var query = ""
+  @Published private(set) var tabs:[SearchTab]=[]
+  @Published private(set) var activeTab=UUID()
+  private var switchingTab=false
+  private var closedTabs:[SearchTab]=[]
+  private func storeCurrentTab() {
+    guard let i=tabs.firstIndex(where:{$0.id==activeTab}) else {return}
+    tabs[i]=SearchTab(id:activeTab,query:query,scope:scope.rawValue,contents:viewOptions.includeFileContents,
+                      selection:selectionWasExplicit ? currentItem?.path : nil,undo:lastClearedQuery)
+  }
+  private func applyTab(_ tab:SearchTab) {
+    switchingTab=true
+    activeTab=tab.id
+    columnFilter=nil;showActions=false;showHelp=false;showOptions=false;showSortBar=false
+    histPos = -1;histDraft="";lastClearedQuery=tab.undo
+    scope=FEScope(rawValue:tab.scope) ?? .home
+    query=tab.query
+    if viewOptions.includeFileContents != tab.contents {viewOptions.includeFileContents=tab.contents}
+    switchingTab=false
+  }
+  private func activateTab(_ tab:SearchTab) {
+    applyTab(tab)
+    onQueryChange(query,restorePath:tab.selection)
+    focusSearch()
+  }
+  func switchTab(_ id:UUID) {
+    guard id != activeTab,let tab=tabs.first(where:{$0.id==id}) else {focusSearch();return}
+    storeCurrentTab()
+    activateTab(tab)
+  }
+  func cycleTab(_ delta:Int) {
+    guard let i=tabs.firstIndex(where:{$0.id==activeTab}) else {return}
+    switchTab(tabs[(i+tabs.count+delta)%tabs.count].id)
+  }
+  func newTab(reopen:Bool=false) {
+    guard tabs.count<SearchSession.limit else {showToast("Up to \(SearchSession.limit) search tabs");return}
+    let tab:SearchTab
+    if reopen {
+      guard let last=closedTabs.popLast() else {return}
+      tab=last
+    } else {
+      tab=SearchTab(id:UUID(),query:"",scope:scope.rawValue,contents:viewOptions.includeFileContents)
+    }
+    storeCurrentTab()
+    tabs.append(tab)
+    activateTab(tab)
+  }
+  func closeTab(_ id:UUID) {
+    guard tabs.count>1,let i=tabs.firstIndex(where:{$0.id==id}) else {return}
+    storeCurrentTab()
+    let tab=tabs.remove(at:i)
+    if display.rememberHistory {
+      closedTabs.append(tab)
+      if closedTabs.count>SearchSession.limit {closedTabs.removeFirst()}
+    }
+    if id==activeTab {activateTab(tabs[min(i,tabs.count-1)])}
+  }
+  private func discardTabHistory() {
+    closedTabs.removeAll()
+    if displayDefaults.data(forKey:SearchSession.key) != nil {displayDefaults.removeObject(forKey:SearchSession.key)}
+  }
+  func saveTabs() {
+    // One write on regular quit, never on a keystroke. A single tab retains
+    // the existing empty-launch behavior rather than saving a search draft.
+    guard display.rememberHistory,tabs.count>1 else {discardTabHistory();return}
+    storeCurrentTab()
+    let session=SearchSession(tabs:tabs,active:activeTab)
+    let encoder=JSONEncoder();encoder.outputFormatting = .sortedKeys
+    guard session.valid,let data=try? encoder.encode(session) else {discardTabHistory();return}
+    if displayDefaults.data(forKey:SearchSession.key) != data {displayDefaults.set(data,forKey:SearchSession.key)}
+  }
+  func restoreTabs() {
+    guard display.rememberHistory,let data=displayDefaults.data(forKey:SearchSession.key),data.count<=512*1024,
+          let saved=try? JSONDecoder().decode(SearchSession.self,from:data),saved.valid,
+          let tab=saved.tabs.first(where:{$0.id==saved.active}) else {return}
+    tabs=saved.tabs
+    applyTab(tab)
+  }
   @Published var items: [FEItem] = []
   @Published private(set) var virtualRevision = 0
   @Published private(set) var resultIdentity = 0
@@ -95,15 +178,132 @@ final class Model: ObservableObject {
   private var queryViews:[String:QueryView]=[:]
   private var queryOrder:[String]=[]
   private var displayedQuery=""
+  var showingCurrentResults:Bool {displayedQuery==viewKey}
   private var startupView:WarmResults?
   @Published private(set) var showingStartupCache=false
-  private var viewKey:String {scope.rawValue+"\n"+SearchQueryOptions.tokens(viewOptions.effectiveQuery(query,learning:display.habitRanking)).joined(separator:" ")}
+  private func viewKey(for text:String) -> String {
+    scope.rawValue+"\n"+SearchQueryOptions.tokens(viewOptions.effectiveQuery(text,learning:display.habitRanking)).joined(separator:" ")
+  }
+  private var viewKey:String {viewKey(for:query)}
+  private static let firstScreen=48
+  private var firstScreens:[(key:String,text:String,rows:[FEItem],time:TimeInterval)]=[]
+  private var lastInput:String?
+
+  // Narrow existing hits only for literal filename edits with unchanged constraints.
+  private static func plainName(_ text:String) -> Bool {
+    !text.isEmpty && text.utf8.count<=128 && text.unicodeScalars.allSatisfy {
+      CharacterSet.alphanumerics.contains($0) || $0=="-" || $0=="_" || $0=="."
+    } && !text.hasPrefix("-") && !text.hasPrefix(".")
+  }
+  private static func nameEdit(_ text:String) -> (filters:[String],word:String)? {
+    var filters:[String]=[],word=""
+    for token in SearchQueryOptions.tokens(text) {
+      if token.hasPrefix("sort:") {continue}
+      if plainName(token),word.isEmpty {word=token;continue}
+      guard let colon=token.firstIndex(of:":"),token.index(after:colon)<token.endIndex,
+            ["in","type","ext","size","dm","dc"].contains(String(token[..<colon])) else {return nil}
+      filters.append(token)
+    }
+    return (filters,word)
+  }
+  private func firstMatches(_ text:String,key:String) -> [FEItem] {
+    if let screen=firstScreens.last(where:{$0.key==key}),
+       ProcessInfo.processInfo.systemUptime-screen.time<30 {return screen.rows}
+    guard !includesFileContents,let edit=Self.nameEdit(text),!edit.word.isEmpty else {return []}
+    let candidates:[FEItem]
+    if !items.isEmpty,!usingPartialLookup,!usingEarlierLookup,lookupUnavailable==nil,
+       let lastInput,displayedQuery==viewKey(for:lastInput),
+       let old=Self.nameEdit(lastInput),old.filters==edit.filters {
+      candidates=items
+    } else {
+      // A quick switch can cancel a narrowed search before its first reply.
+      // Re-filter the original screen without extending its expiry or ever
+      // borrowing another scope, mode, or exclusion set.
+      let now=ProcessInfo.processInfo.systemUptime
+      guard let previous=firstScreens.last(where:{screen in
+        guard now-screen.time<30,let old=Self.nameEdit(screen.text),old.word.isEmpty,
+              old.filters==edit.filters else {return false}
+        return screen.key==viewKey(for:screen.text)
+      }) else {return []}
+      candidates=previous.rows
+    }
+    let exact=edit.word.rangeOfCharacter(from:.uppercaseLetters) != nil
+    let needle=exact ? edit.word : edit.word.lowercased()
+    return Array(candidates.prefix(VirtualResults<FEItem>.pageSize).lazy.filter {
+      let name=$0.name
+      return (exact ? name : name.lowercased()).contains(needle)
+    }.prefix(Self.firstScreen))
+  }
   private var requestGate=SearchRequestGate()
   private var resultBudget:Int {viewOptions.cacheMiB*1024*1024-queryViews.values.reduce(0){$0+$1.bytes}}
   private var startupFile:URL {FEDirs.support.appendingPathComponent("startup-view.json")}
-  var resultCount: Int { totalMatches ?? items.count }
+  /// Rows 0..<resultPrefix.count are local (recently used files above an empty search); search rows follow.
+  @Published private(set) var resultPrefix:[FEItem]=[]
+  private var serverCount:Int {totalMatches ?? items.count}
+  var resultCount: Int { resultPrefix.count + serverCount }
   var canInteractWithResults:Bool {displayedQuery==viewKey && (!searching || showingStartupCache || resultIsProvisional) && !(indexing && items.isEmpty) && resultCount>0}
-  func cachedResult(at row: Int) -> FEItem? { resultCache.value(at: row) }
+  func cachedResult(at row: Int) -> FEItem? {
+    guard row >= 0 else {return nil}
+    return row < resultPrefix.count ? resultPrefix[row] : resultCache.value(at: row - resultPrefix.count)
+  }
+  /// An empty search shows foldable blocks (recent files, most used apps) above the full list.
+  private(set) var sectionLayout:[Int:[ResultSection]]=[:]
+  @Published private(set) var sectionRevision=0
+  private var showingSections=false
+  private var collapsedSections=Set(UserDefaults.standard.stringArray(forKey:"collapsedSections") ?? [])
+  @Published private(set) var topApps:[FEItem]=[]
+  func sectionMarkers(at row:Int) -> [ResultSection] {sectionLayout[row] ?? []}
+  /// Rebuilds the local blocks for a search; returns whether the rows changed.
+  @discardableResult private func applySections(for search:String) -> Bool {
+    let text=search.trimmingCharacters(in:.whitespaces)
+    let recentPaths=Set(recents.map(\.path))
+    var blocks:[(id:String,title:String,icon:String,items:[FEItem])]=[]
+    if text.isEmpty {
+      blocks=[("recent","Recently used","clock.arrow.circlepath",recents),
+        ("apps","Apps","square.grid.2x2",Array(topApps.filter{!recentPaths.contains($0.path)}.prefix(20)))]
+    } else if let filter=BrowseFilter(text) {
+      // Filters without words (Docs, Today, …) start with the matching files you used last.
+      let now=Date().timeIntervalSince1970,fm=FileManager.default
+      let used=opens.filter{filter.matches(path:$0.key,usedAt:$0.value,now:now)}.sorted{$0.value>$1.value}
+        .lazy.map(\.key).filter{fm.fileExists(atPath:$0)}.prefix(20).map{FEItem(path:$0)}
+      blocks=[("recent","Recently used","clock.arrow.circlepath",Array(used))]
+    }
+    blocks=blocks.filter{!$0.items.isEmpty}
+    var prefix:[FEItem]=[],layout:[Int:[ResultSection]]=[:]
+    for block in blocks {
+      let collapsed=collapsedSections.contains(block.id)
+      layout[prefix.count,default:[]].append(.group(id:block.id,title:block.title,icon:block.icon,count:block.items.count,collapsed:collapsed))
+      if !collapsed {prefix+=block.items}
+    }
+    if !blocks.isEmpty {layout[prefix.count,default:[]].append(.all)}
+    showingSections = !blocks.isEmpty
+    let changed=prefix != resultPrefix
+    if changed {resultPrefix=prefix;virtualRevision += 1}
+    if layout != sectionLayout || changed {sectionLayout=layout;sectionRevision += 1}
+    return changed
+  }
+  /// Folding only changes rows above the full list; no search and no full table reload.
+  func toggleSection(_ id:String) {
+    if collapsedSections.remove(id) == nil {collapsedSections.insert(id)}
+    UserDefaults.standard.set(collapsedSections.sorted(),forKey:"collapsedSections")
+    guard showingSections else {return}
+    let marker=sectionLayout.first{$0.value.contains{if case .group(let other,_,_,_,_) = $0 {return other==id};return false}}?.key ?? 0
+    applySections(for:query)
+    let row=min(marker,max(0,resultCount-1))
+    selectedRows=resultCount>0 ? IndexSet(integer:row) : IndexSet();selected=row;selectionAnchor=row
+  }
+  func loadTopApps() {
+    Task {
+      let own=Bundle.main.bundleURL.resolvingSymlinksInPath().path
+      let paths=await Task.detached(priority:.utility) {Array(InstalledApps.matching([]).filter{URL(fileURLWithPath:$0).resolvingSymlinksInPath().path != own}.prefix(40))}.value
+      let apps=paths.map{FEItem(path:$0)}
+      guard apps != topApps else {return}
+      let first=topApps.isEmpty
+      topApps=apps
+      // Fill the block once when it arrives; later refreshes wait for the next empty search.
+      if first,query.trimmingCharacters(in:.whitespaces).isEmpty,selectedRows.count<=1,selected==0,applySections(for:query) {resultIdentity += 1}
+    }
+  }
   @Published var recents: [FEItem] = []
   @Published var selected = 0 {didSet {if selectedRows.count<=1 {selectionDidChange?()}}}
   @Published private(set) var selectedRows = IndexSet(integer:0)
@@ -173,11 +373,30 @@ final class Model: ObservableObject {
   private var lastLivePoll=Date.distantPast
   var updateLiveService: (() -> Void)?
   @Published var searchNote = ""
-  @Published var excludedFolders: [String] = []
+  @Published private(set) var normalizedFilterTokens=""
+  @Published var excludedFolders: [String] = [] {
+    didSet {if excludedFolders != oldValue {queryViews.removeAll();queryOrder.removeAll();firstScreens.removeAll();lastInput=nil}}
+  }
   @Published private(set) var inputHint:String?
   @Published private(set) var unknownProperties=0
   @Published var totalMatches: Int?
   @Published private(set) var resultIsProvisional=false
+  @Published private(set) var lookupUnavailable:String?
+  @Published private(set) var resultCountIsExact=false
+  var emptySearchMessage:String {
+    if indexing {return "Your files will appear when the index is ready"}
+    if searching || !showingCurrentResults {return ""}
+    if needsIndex {return "No saved index for this scope"}
+    if lookupUnavailable == "prepare" {return "Fast lookup needs preparation"}
+    if lookupUnavailable == "catch-up" {return refreshing ? "Checking recent changes…" : "Recent changes are pending"}
+    if lookupUnavailable != nil {return "Fast lookup is temporarily unavailable"}
+    if resultIsProvisional && refreshing {return ""}
+    if resultIsProvisional {return "No matches in this preview yet"}
+    if errorMessage != nil {return "Search could not finish"}
+    if usingPartialLookup || usingEarlierLookup {return "No matches in this lookup yet"}
+    if unknownProperties>0 {return "No matches with known file properties"}
+    return resultCountIsExact ? "No matches" : "No results in the available data"
+  }
   @Published var windowStart = 0
   private var resultSnapshot: String?
   private var resultIsSemantic = false
@@ -191,6 +410,9 @@ final class Model: ObservableObject {
   #if FE_NATIVE_TESTS
   var testWebAction:((String)->Void)?
   var testTrashAction:((String)->Void)?
+  var testFetchSearch:(() throws -> SearchReply)?
+  var testFetchPhase:((String,Bool) async throws -> SearchReply)?
+  private(set) var testLastLimit=0
   var testRunTool:(([String]) async throws -> String)?
   var testExecutable:String?
   var testProcessEnvironment:[String:String]?
@@ -300,15 +522,57 @@ final class Model: ObservableObject {
     if interactionEvents.count > 128 { interactionEvents.removeFirst(interactionEvents.count - 128) }
   }
   @Published var showActions = false
+  @Published var uninstallPlan:UninstallStore.Plan?
+  @Published var uninstalled:[UninstallStore.Manifest]=[]
+  @Published var uninstallBusy=false
+  @Published var uninstallNotice:String?
+  @Published var restoreFromToast:UninstallStore.Manifest?
   @Published var scope: FEScope = FEScope(
     rawValue: UserDefaults.standard.string(forKey: "scope") ?? "home"
-  ) ?? .home
+  ) ?? .home {didSet {if oldValue != scope {showLookupProgress(nil);lastLookupPoll = .distantPast;usingPartialLookup=false;usingEarlierLookup=false}}}
   @Published var searching = false
   @Published var indexing = false
   @Published var indexingStatus = "Building index…"
   /// Scopes whose fast lookup was finished automatically after a failed search; cleared when a search there succeeds.
   private var preparedAutomatically=Set<String>()
   @Published var indexProgress: IndexingProgress?
+  @Published private(set) var lookupProgress:LookupProgress?
+  @Published private(set) var lookupETA:String?
+  @Published private(set) var usingEarlierLookup=false
+  @Published private(set) var usingPartialLookup=false
+  private var preparingScopes:Set<String>=[]
+  private var lastLookupPoll=Date.distantPast
+  private var lastLookupSample:(LookupProgress,Date)?
+  private var checkingLookup=false
+  private var idleLookupPollScope:String?
+  private var canSearchDuringIndexing:Bool {!indexing || indexProgress != nil}
+  var lookupFooter:String? {
+    guard usingPartialLookup || usingEarlierLookup else {return nil}
+    return (usingEarlierLookup ? "Earlier lookup" : "Partial") + (lookupProgress.map{" · " + $0.label} ?? "")
+  }
+  private func showLookupProgress(_ progress:LookupProgress?) {
+    guard lookupProgress != progress else {return}
+    if let progress,let (old,date)=lastLookupSample {lookupETA=progress.eta(after:old,seconds:-date.timeIntervalSinceNow)}
+    else {lookupETA=nil}
+    lookupProgress=progress
+    lastLookupSample=progress.map{($0,Date())}
+  }
+  func pollLookupProgress() async {
+    let index=scope.rawValue
+    guard !checkingLookup,!indexing,(preparingScopes.contains(index) || idleLookupPollScope != index && (usingPartialLookup || usingEarlierLookup)),Date().timeIntervalSince(lastLookupPoll)>=5 else {return}
+    checkingLookup=true;lastLookupPoll=Date();defer {checkingLookup=false}
+    struct Status:Decodable {let ready:Bool;let preparing:LookupProgress?}
+    guard let text=try? await runTool(["prepare","--status","--index",index,"--json"]),
+      let status=try? JSONDecoder().decode(Status.self,from:Data(text.utf8)),index==scope.rawValue else {return}
+    let progress=status.preparing.flatMap{$0.current == true ? $0 : nil}
+    let advanced=(progress?.rows ?? 0) > (lookupProgress?.rows ?? 0)
+    showLookupProgress(progress)
+    idleLookupPollScope=progress?.active == true ? nil : index
+    if status.ready {preparingScopes.remove(index)}
+    if !searching,!refreshing,displayedQuery==viewKey,(status.ready && (usingPartialLookup || usingEarlierLookup) || advanced && usingPartialLookup) {
+      onQueryChange(query,preserveSelection:true,force:true)
+    }
+  }
   @Published var indexingTarget = ""
   @Published private var requestedIndexPause: Bool?
   @Published private var indexControlReady=false
@@ -323,10 +587,13 @@ final class Model: ObservableObject {
   private func acceptIndexProgress(_ progress: IndexingProgress,from running: Process) {
     guard indexProc === running else {return}
     indexProgress=progress;indexControlReady=true
+    if let rows=progress.searchable, let bytes=progress.bytesRead,let total=progress.totalBytes {
+      showLookupProgress(LookupProgress(rows:rows,bytesRead:bytes,totalBytes:total,active:!progress.paused))
+    }
     if requestedIndexPause == progress.paused {requestedIndexPause=nil}
   }
   private func finishIndexing() {
-    indexing=false;indexProgress=nil;requestedIndexPause=nil;indexControlReady=false;indexingTarget="";indexingStatus="Building index…"
+    indexing=false;indexProgress=nil;showLookupProgress(nil);requestedIndexPause=nil;indexControlReady=false;indexingTarget="";indexingStatus="Building index…"
   }
   private var enrichmentTask: Task<Void, Never>?
   private var backgroundSyncTask: Task<Void, Never>?
@@ -375,7 +642,6 @@ final class Model: ObservableObject {
   }
   private var searchTask: Task<Void, Never>?
   private var foregroundFetch:Task<SearchReply,Error>?
-  private var foregroundID=UUID()
   private var searchGeneration = 0
   static let homeDirectory = NSHomeDirectory()
   private var metaCache: [String: (at: Date, attrs: [FileAttributeKey: Any]?)] = [:]
@@ -520,8 +786,12 @@ final class Model: ObservableObject {
     let rest = opens.sorted { $0.value > $1.value }
       .map(\.key)
       .filter { fm.fileExists(atPath: $0) && !pinnedSet.contains($0) }
-      .prefix(10)
-    recents = Array((pins + rest).prefix(12)).map { FEItem(path: $0) }
+      .prefix(20)
+    recents = Array((pins + rest).prefix(20)).map { FEItem(path: $0) }
+    // Recents load after the first empty search; fill the list once, never reorder it under the user.
+    if !showingSections, query.trimmingCharacters(in: .whitespaces).isEmpty, applySections(for: query) {
+      resultIdentity += 1; selectedRows = IndexSet(integer: 0); selected = 0; selectionAnchor = 0
+    }
   }
 
   // Raycast-style tiers: Pinned → Recently Used → Applications → Files.
@@ -586,7 +856,8 @@ final class Model: ObservableObject {
   func bootstrap() {
     // DisplayPreferences already defaults new installs to instant search; keep saved choices.
     if !UserDefaults.standard.bool(forKey:"instantSearch.v1") {UserDefaults.standard.set(true,forKey:"instantSearch.v1")}
-    if let saved=WarmResults.load(startupFile,scope:scope.rawValue,query:viewOptions.effectiveQuery("",learning:display.habitRanking)) {
+    if tabs.count==1 && query.isEmpty {restoreTabs()}
+    if query.isEmpty,let saved=WarmResults.load(startupFile,scope:scope.rawValue,query:viewOptions.effectiveQuery("",learning:display.habitRanking)) {
       startupView=saved;showingStartupCache=true
       items=saved.entries.map{FEItem(path:$0.path,indexedSize:$0.size,indexedMtime:$0.mtime,indexedDirectory:$0.directory)}
       totalMatches=saved.total;displayedQuery=viewKey
@@ -596,6 +867,7 @@ final class Model: ObservableObject {
     loadPins()
     loadHistory()
     loadRecents()
+    loadTopApps()
     let missing = ["fe"].filter { toolPath($0) == nil }
     if missing.isEmpty {
       setupNeeded = false
@@ -626,7 +898,7 @@ final class Model: ObservableObject {
   func loadIndexes() async {
     do {
       let out = try await runTool(["indexes", "--json"])
-      struct SavedIndex: Decodable { let name: String; let paths: [String]; let count: Int?; let stale: Bool; let exists: Bool }
+      struct SavedIndex: Decodable { let name: String; let paths: [String]; let count: Int?; let stale: Bool; let exists: Bool; let preparing:LookupProgress? }
       let indexes = try JSONDecoder().decode([SavedIndex].self, from: Data(out.utf8))
       savedScopes = indexes.compactMap { FEScope(rawValue: $0.name) }
         .filter { !FEScope.allCases.contains($0) }
@@ -638,6 +910,7 @@ final class Model: ObservableObject {
       })
       let existing = indexes.filter(\.exists).compactMap { FEScope(rawValue: $0.name) }
       indexedScopes = Set(existing)
+      preparingScopes=Set(indexes.filter{$0.preparing?.active == true && $0.preparing?.current == true}.map(\.name))
       if !existing.contains(scope), let fallback = existing.first(where: { $0.rawValue == "everything" }) ?? existing.first {
         scope = fallback
         UserDefaults.standard.set(fallback.rawValue, forKey: "scope")
@@ -709,52 +982,61 @@ final class Model: ObservableObject {
       self.onQueryChange(self.query,preserveSelection:true,force:true)
     }
   }
-  func onQueryChange(_ q: String, preserveSelection: Bool = false,force:Bool=false) {
+  func onQueryChange(_ q: String, preserveSelection: Bool = false,force:Bool=false,restorePath:String?=nil) {
     if preserveSelection,displayedQuery==viewKey,selectedRows.count>1 {deferSelectionRefresh();return}
+    guard requestGate.begin(viewKey,force:force || preserveSelection || errorMessage != nil) else {recordInteraction("query_reused",trigger:"duplicate");return}
     if !preserveSelection || displayedQuery != viewKey {
       deferredSelectionRefresh=false;selectionNeedsConfirmation=false;selectionWasExplicit=false
       if actionError==Self.selectionRefreshMessage {actionError=nil}
     }
-    guard requestGate.begin(viewKey,force:force || preserveSelection || errorMessage != nil) else {recordInteraction("query_reused",trigger:"duplicate");return}
     unknownProperties=0
     pendingQuickAction=nil;pendingEnd=false;pendingEndAction=nil
-    let usePreview = !preserveSelection && queryViews[viewKey] == nil
-    resultIsProvisional=false
-    let hadSelection=preserveSelection && !selectedRows.isEmpty && resultCount>0
+    let key=viewKey,index=scope.rawValue,previousWasProvisional=resultIsProvisional
+    let t=q.trimmingCharacters(in:.whitespaces)
+    let usePreview = !preserveSelection && queryViews[key] == nil
+    let immediate = usePreview && !force ? firstMatches(t,key:key) : []
+    lastInput=t
+    // A user only sees one screen. Full pages, counts and pagination still come from the final request.
+    let smallPreview=usePreview && (t=="sort:new" || (!t.isEmpty && !includesFileContents && Self.nameEdit(t) != nil))
+    let keepSelection=preserveSelection && showingCurrentResults
+    let hadSelection=keepSelection && selectionWasExplicit && !selectedRows.isEmpty && resultCount>0
     let wasSelectionBlocked=selectionNeedsConfirmation
-    let selectedPath = preserveSelection ? currentItem?.path : nil
+    let selectedPath=keepSelection ? currentItem?.path : restorePath
+    let requestedOffset=keepSelection ? VirtualResults<FEItem>.offset(for:hadSelection ? max(0,selected-resultPrefix.count) : wantedResults.lowerBound) : 0
+    if !showingCurrentResults || (previousWasProvisional && !keepSelection) {clearFailedResults(nil)}
+    resultIsProvisional=keepSelection && previousWasProvisional
     selectedRows=selectionNeedsConfirmation ? IndexSet() : (resultCount>0 ? IndexSet(integer:selected) : IndexSet())
     selectionAnchor=selected
     let initialSelection=selectedRows,initialLead=selected
-    let requestedOffset = preserveSelection ? VirtualResults<FEItem>.offset(for: hadSelection ? selected : wantedResults.lowerBound) : 0
     let requestedLimit = VirtualResults<FEItem>.pageSize
     searchGeneration += 1
     let generation = searchGeneration
     resultTask?.cancel();resultTask=nil
     if !preserveSelection {
+      usingPartialLookup=false;usingEarlierLookup=false;idleLookupPollScope=nil
+      lookupUnavailable=nil
       wantedResults=0..<0
+      if applySections(for:q) {resultIdentity += 1}
       if let cached=queryViews[viewKey] {
         resultCache.removeAll();resultCache.insert(cached.items,at:0,cost:cached.bytes)
-        items=cached.items;totalMatches=cached.total;resultSnapshot=cached.snapshot;lastMs=cached.ms
+        items=cached.items;totalMatches=cached.total;resultSnapshot=cached.snapshot;lastMs=cached.ms;resultCountIsExact=true
         displayedQuery=viewKey;showingStartupCache=false;selected=0;selectedRows=resultCount>0 ? IndexSet(integer:0) : IndexSet();selectionAnchor=0;resultIdentity += 1;virtualRevision += 1
       }
     }
     // Query edits leave history mode — unless the edit IS the history
     // entry we just navigated to (text match beats a flag: onQueryChange
     // can fire twice — binding onChange plus an explicit call).
-    let qt = q.trimmingCharacters(in: .whitespaces)
     if !(histPos >= 0 && histPos < history.count
-         && history[histPos] == qt) {
+         && history[histPos] == t) {
       histPos = -1
     }
     searchTask?.cancel()
-    foregroundFetch?.cancel()
+    foregroundFetch?.cancel();foregroundFetch=nil
     if searching {searching=false};refreshing=false
     if !preserveSelection {errorMessage=nil;searchNote=""}
-    windowStart = requestedOffset
-    let t = q.trimmingCharacters(in: .whitespaces)
+    if !preserveSelection {windowStart = requestedOffset}
     inputHint=nil
-    guard !indexing else { items = []; selected = 0; return }
+    guard canSearchDuringIndexing else {items=[];totalMatches=0;selected=0;return}
     // Path passthrough: a pasted or typed absolute/~/ path that exists
     // resolves directly — Enter opens it, no index needed.
     let expanded = (t as NSString).expandingTildeInPath
@@ -763,9 +1045,19 @@ final class Model: ObservableObject {
       items = [FEItem(path: expanded)]
       resultCache.removeAll();displayedQuery=viewKey;resultIdentity += 1;showingStartupCache=false
       resultCache.insert(items,at:0,cost:expanded.utf8.count*2+256)
-      totalMatches=1;virtualRevision += 1
+      totalMatches=1;resultCountIsExact=true;virtualRevision += 1
       selectedRows=IndexSet(integer:0);selectionAnchor=0;selected = 0; keyboardSelection += 1
       if searching {searching=false}
+      return
+    }
+    if let words=InstalledApps.searchWords(t) {
+      searching=true
+      let key=viewKey
+      searchTask=Task {
+        let paths=await Task.detached(priority:.userInitiated) {InstalledApps.matching(words)}.value
+        guard !Task.isCancelled,generation==searchGeneration,key==viewKey else {return}
+        showLocalItems(paths.map{FEItem(path:$0)},note:"Installed apps · recently used first")
+      }
       return
     }
     guard !needsIndex else {
@@ -777,59 +1069,101 @@ final class Model: ObservableObject {
     ensureSearchService?()
     inputHint=SearchQueryOptions.incompleteHint(q)
     if inputHint != nil {searching=true;return}
-    if !preserveSelection {searching=true}
+    if !immediate.isEmpty {
+      resultIsSemantic=false;resultHasExplicitSort=SearchQueryOptions.value("sort",in:t) != nil
+      showLocalItems(immediate,note:"")
+      resultCountIsExact=false;totalMatches=nil;lastMs=0
+    }
+    let hasScreen = !immediate.isEmpty || (!preserveSelection && queryViews[key] != nil && !items.isEmpty)
+    if hasScreen {
+      resultIsProvisional=true;refreshing=true
+      if let path=restorePath,let row=items.firstIndex(where:{$0.path==path}) {
+        selected=row+resultPrefix.count;selectedRows=IndexSet(integer:selected)
+        selectionAnchor=selected;selectionWasExplicit=true;keyboardSelection += 1
+      }
+    } else if !preserveSelection {searching=true}
+    // Start the socket read before SwiftUI lays out the new query, not two main-loop turns later.
+    let firstLimit=smallPreview ? Self.firstScreen : requestedLimit
+    let began=Date()
+    let early=smallPreview && display.debounceMs==0 ? startPreview(t,index:index,limit:firstLimit,generation:generation) : nil
+    foregroundFetch=early
+    if preserveSelection {refreshing=true}
     searchTask = Task {
-      defer {if generation==searchGeneration {if searching {searching=false};refreshing=false}}
-      try? await Task.sleep(nanoseconds: UInt64(display.debounceMs) * 1_000_000)
-      guard !Task.isCancelled else { return }
-      if preserveSelection {refreshing=true} else {searching=true}
-      let t0 = Date()
-      var publishedPreview=false,preservedPreviewSelection=false
+      defer {if generation==searchGeneration {foregroundFetch=nil;if searching {searching=false};refreshing=false}}
+      if early==nil,display.debounceMs>0 {try? await Task.sleep(nanoseconds: UInt64(display.debounceMs) * 1_000_000)}
+      guard !Task.isCancelled else {return}
+      let t0 = early==nil ? Date() : began
+      var publishedPreview=hasScreen || (keepSelection && previousWasProvisional),preservedPreviewSelection=false
       do {
         recordInteraction("task_start", trigger: "query")
         var start = requestedOffset
-        var reply = try await fetchForQuery(t,index:scope.rawValue,offset:start,limit:requestedLimit,generation:generation,preview:usePreview)
-        guard !Task.isCancelled, generation == searchGeneration else { return }
-        if reply.provisional == true {
-          publishReply(reply,query:t,start:start,reset:true)
-          publishedPreview=true;resultIsProvisional=true
-          selectedRows=resultCount>0 ? IndexSet(integer:0) : IndexSet();selectionAnchor=0;selected=0;keyboardSelection += 1
-          lastMs=Int(-t0.timeIntervalSinceNow*1000);searching=false;refreshing=true
-          flushQuickAction()
-          guard generation==searchGeneration else {return}
+        var reply:SearchReply
+        if let early {reply=try await early.value}
+        else {reply=try await fetchForQuery(t,index:index,offset:start,limit:firstLimit,generation:generation,preview:usePreview)}
+        guard !Task.isCancelled, generation == searchGeneration, key == viewKey else { return }
+        // A preview uses a short SQLite busy timeout. Retry once on the final
+        // lane instead of leaving a cold lookup empty until the next live poll.
+        let retryBusy=usePreview && reply.lookupUnavailable=="busy"
+        if retryBusy {
+          reply=try await fetchForQuery(t,index:index,offset:start,limit:requestedLimit,generation:generation)
+          guard !Task.isCancelled,generation==searchGeneration,key==viewKey else {return}
+        }
+        // Older services may already know a count. A short page must never fill a 1000-row cache slot.
+        let shortPage=smallPreview && !retryBusy && reply.partial==nil && reply.previous==nil && reply.lookupUnavailable==nil &&
+          (reply.nextOffset != nil || (reply.coverage?.matched ?? 0)>reply.paths.count || (reply.paths.count==firstLimit && !reply.exactCount))
+        if !retryBusy && (reply.needsExactFollowUp || shortPage) {
+          // A selection made on the local screen is reconciled by path against the final page.
+          if !hasScreen || (!selectionWasExplicit && !reply.paths.isEmpty) {
+            publishReply(reply,query:t,start:start,reset:true)
+            if shortPage {totalMatches=nil;resultCountIsExact=false}
+            publishedPreview=true;resultIsProvisional=true
+            selectedRows=resultCount>0 ? IndexSet(integer:0) : IndexSet();selectionAnchor=0;selected=0;keyboardSelection += 1
+            lastMs=Int(-t0.timeIntervalSinceNow*1000);searching=false;refreshing=true
+            flushQuickAction()
+          }
+          guard generation==searchGeneration,key==viewKey else {return}
           let settleNs:UInt64=(1...2).contains(t.count) && !t.contains(":") ? 220_000_000 : 20_000_000
           try await Task.sleep(nanoseconds:settleNs)
           try Task.checkCancellation()
-          reply = try await fetchForQuery(t,index:scope.rawValue,offset:start,limit:requestedLimit,generation:generation)
-          guard !Task.isCancelled, generation == searchGeneration else { return }
+          guard key==viewKey else {return}
+          reply = try await fetchForQuery(t,index:index,offset:start,limit:requestedLimit,generation:generation)
+          guard !Task.isCancelled, generation == searchGeneration, key == viewKey else { return }
         }
-        if reply.paths.isEmpty, requestedOffset > 0 {
-          start = VirtualResults<FEItem>.offset(for:max(0,(reply.coverage?.matched ?? 0)-1))
-          reply = try await fetchForQuery(t,index:scope.rawValue,offset:start,limit:requestedLimit,generation:generation)
+        if reply.paths.isEmpty, requestedOffset > 0, let count=reply.coverage?.matched, reply.partial == nil, reply.previous == nil {
+          let last=VirtualResults<FEItem>.offset(for:max(0,count-1))
+          if last != start {
+            start=last
+            reply=try await fetchForQuery(t,index:index,offset:start,limit:requestedLimit,generation:generation)
+          }
         }
-        guard !Task.isCancelled, generation == searchGeneration else { return }
+        guard !Task.isCancelled, generation == searchGeneration, key == viewKey else { return }
         let outcome=publishFinalReply(reply,query:t,start:start,publishedPreview:publishedPreview,preserveSelection:preserveSelection,initialSelection:initialSelection,initialLead:initialLead)
         guard outcome.published else {return}
         preservedPreviewSelection=outcome.retainedSelection
-        if publishedPreview {searchNote += " Exact count ready after \(Int(-t0.timeIntervalSinceNow*1000))ms."}
+        if publishedPreview && reply.exactCount {searchNote += " Exact count ready after \(Int(-t0.timeIntervalSinceNow*1000))ms."}
         recordInteraction("task_success", trigger: "query")
-        preparedAutomatically.remove(scope.rawValue)
+        if reply.exactCount {preparedAutomatically.remove(index)}
       } catch {
-        guard !Task.isCancelled, generation == searchGeneration else { return }
+        guard !Task.isCancelled, generation == searchGeneration, key == viewKey else { return }
         pendingEnd=false;pendingEndAction=nil
-        if !preserveSelection, !indexing, SearchRecovery.shouldPrepare(error.localizedDescription,scope:scope.rawValue,preparedAutomatically:preparedAutomatically) {
+        if publishedPreview && displayedQuery==key && resultIsProvisional {
+          errorMessage="Could not finish the search: \(error.localizedDescription). Showing the current preview."
+          return
+        }
+        if preserveSelection && !previousWasProvisional && displayedQuery==key {liveNote="Background refresh failed: \(error.localizedDescription)";return}
+        clearFailedResults(error.localizedDescription)
+        if !indexing, SearchRecovery.shouldPrepare(error.localizedDescription,scope:scope.rawValue,preparedAutomatically:preparedAutomatically) {
           // Finish the interrupted preparation instead of telling the user to run a command; it resumes where it
           // stopped, shows its progress, and searches again when done.
           prepareLookup(automatic:true)
         }
-        else if publishedPreview {searchNote += " Exact count unavailable: \(error.localizedDescription)"}
-        else if preserveSelection {liveNote="Background refresh failed: \(error.localizedDescription)"}
-        else {errorMessage=error.localizedDescription}
+        if resultFocused {focusSearch()}
+        return
       }
       if publishedPreview,resultIsProvisional,selectedRows.count>1 {deferSelectionRefresh();return}
-      if !preserveSelection && !publishedPreview {lastMs=Int(-t0.timeIntervalSinceNow*1000)}
-      if !preserveSelection,!resultIsProvisional,displayedQuery==viewKey,!items.isEmpty {rememberView()}
-      let matched=selectedPath.flatMap {path in items.firstIndex(where:{$0.path==path}).map{$0+windowStart}}
+      if !preserveSelection && (!publishedPreview || lastMs==0) {lastMs=Int(-t0.timeIntervalSinceNow*1000)}
+      if !preserveSelection,resultCountIsExact,windowStart==0,displayedQuery==key,!items.isEmpty,resultSnapshot?.contains(":local:") != true {rememberView()}
+      let matched=selectedPath.flatMap {path in resultPrefix.firstIndex(where:{$0.path==path}) ?? items.firstIndex(where:{$0.path==path}).map{$0+windowStart+resultPrefix.count}}
       if preservedPreviewSelection {
         // The exact reply already reconciled the user's selected paths.
       } else if preserveSelection && (wasSelectionBlocked || (hadSelection && matched == nil)) {
@@ -840,6 +1174,7 @@ final class Model: ObservableObject {
         selectedRows=resultCount>0 ? IndexSet(integer:restored) : IndexSet()
         if selected != restored {selected=restored}
         selectionAnchor=restored
+        if restorePath != nil,matched != nil {selectionWasExplicit=true;keyboardSelection += 1}
       }
       if resultCount==0,resultFocused {focusSearch()}
       flushQuickAction()
@@ -851,8 +1186,27 @@ final class Model: ObservableObject {
         jumpBoundary(last:true)
         if let action {performSelected(action)}
       }
-      requestResults(wantedResults.isEmpty ? startRange() : wantedResults)
+      refreshing=false
+      requestResults(wantedResults.isEmpty ? startRange() : (wantedResults.lowerBound+resultPrefix.count)..<(wantedResults.upperBound+resultPrefix.count))
     }
+  }
+
+  private func clearFailedResults(_ message:String?) {
+    items=[];totalMatches=0;resultPrefix=[];resultCache.removeAll();resultSnapshot=nil
+    selectedRows=IndexSet();selected=0;selectionAnchor=0;selectionNeedsConfirmation=false
+    showingStartupCache=false;resultIsProvisional=false;pendingQuickAction=nil;usingPartialLookup=false;usingEarlierLookup=false
+    displayedQuery=viewKey;resultIdentity += 1;virtualRevision += 1
+    searchNote="";normalizedFilterTokens="";errorMessage=message;lookupUnavailable=nil;resultCountIsExact=false
+  }
+
+  /// Shows a short list that needs no index (recent files, installed apps) through the normal result table.
+  private func showLocalItems(_ list:[FEItem],note:String) {
+    items=list;resultCache.removeAll();resultSnapshot=nil
+    displayedQuery=viewKey;resultIdentity += 1;showingStartupCache=false
+    resultCache.insert(list,at:0,cost:list.reduce(256){$0+$1.path.utf8.count*2+256})
+    totalMatches=list.count;resultCountIsExact=true;lookupUnavailable=nil;virtualRevision += 1;searchNote=note
+    selectedRows=list.isEmpty ? IndexSet() : IndexSet(integer:0);selectionAnchor=0;selected=0;keyboardSelection += 1
+    if searching {searching=false}
   }
 
   private func publishFinalReply(_ reply:SearchReply,query:String,start:Int,publishedPreview:Bool,preserveSelection:Bool,initialSelection:IndexSet,initialLead:Int) -> (published:Bool,retainedSelection:Bool) {
@@ -868,7 +1222,7 @@ final class Model: ObservableObject {
   /// Reconcile by path before replacing a snapshot, never by old row index.
   private func publishExactPreservingSelection(_ reply:SearchReply,query:String,start:Int) -> Bool {
     let next=replyItems(reply,query:query,start:start)
-    guard let mapping=ResultSelection.remap(selectedRows,lead:selected,cached:{self.cachedResult(at:$0)?.path},newPaths:next.map(\.path),offset:start) else {
+    guard let mapping=ResultSelection.remap(selectedRows,lead:selected,cached:{self.cachedResult(at:$0)?.path},newPaths:next.map(\.path),offset:start+resultPrefix.count) else {
       if selectedRows.count>1 {deferSelectionRefresh();return false}
       publishReply(reply,query:query,start:start,reset:false,prepared:next)
       resultIsProvisional=false;selectedRows=IndexSet();selectionNeedsConfirmation=true
@@ -894,19 +1248,40 @@ final class Model: ObservableObject {
     resultIsSemantic=reply.semantic == true
     resultHasExplicitSort=reply.snapshotId != nil || SearchQueryOptions.value("sort",in:query) != nil || start>0
     let updated=prepared ?? replyItems(reply,query:query,start:start)
+    if start==0 {
+      // A screen is a provisional preview only, not a count or a pageable
+      // snapshot. Key by the entire effective query, including scope and mode.
+      let key=viewKey
+      firstScreens.removeAll{$0.key==key}
+      if !updated.isEmpty,reply.partial==nil,reply.previous==nil,reply.lookupUnavailable==nil,
+         !resultIsSemantic,!includesFileContents {
+        let rows=Array(updated.prefix(Self.firstScreen))
+        if rows.reduce(0,{$0+$1.path.utf8.count})<=65536 {
+          if firstScreens.count>=SearchSession.limit {firstScreens.removeFirst()}
+          firstScreens.append((key,query,rows,ProcessInfo.processInfo.systemUptime))
+        }
+      }
+    }
     if items != updated {items=updated}
     if resultSnapshot != reply.snapshotId {resultCache.removeAll()}
     resultCache.budget=resultBudget
     if resultCache.insert(updated,at:start,cost:updated.reduce(0){$0+$1.path.utf8.count*2+256}) {virtualRevision += 1}
-    if totalMatches != reply.coverage?.matched {totalMatches=reply.coverage?.matched}
+    let bounded=reply.provisional == true || reply.partial != nil || reply.previous != nil || reply.lookupUnavailable != nil
+    totalMatches=bounded ? nil : reply.coverage?.matched
+    resultCountIsExact=reply.exactCount;lookupUnavailable=reply.lookupUnavailable
     unknownProperties=reply.coverage?.metadataUnknown ?? 0
     resultSnapshot=reply.snapshotId
+    usingPartialLookup=reply.partial != nil;usingEarlierLookup=reply.previous != nil
+    if let progress=reply.partial,lookupProgress == nil {showLookupProgress(progress)}
+    normalizedFilterTokens=SearchQueryOptions.tokens(query).contains{$0.hasPrefix("(")}
+      ? FilterAttribute.savedTokens(in:reply.normalizedQuery ?? "").joined(separator:" ") : ""
     var note=(reply.warnings ?? []).joined(separator:" ")
     if let normalized=reply.normalizedQuery,normalized != query {note="\(normalized)  \(note)"}
     if searchNote != note {searchNote=note}
   }
 
   private func rememberView() {
+    guard !usingPartialLookup,!usingEarlierLookup,query.trimmingCharacters(in:.whitespaces) != "sort:new" else {return}
     let cost=items.reduce(0){$0+$1.path.utf8.count*2+256}
     guard cost<=1024*1024 else {return}
     let key=viewKey;queryOrder.removeAll{$0==key};queryViews.removeValue(forKey:key)
@@ -928,7 +1303,9 @@ final class Model: ObservableObject {
   }
 
   func pollUpdates() async {
-    guard autoUpdate,!checkingLive,!searching,!refreshing,!indexing,Date().timeIntervalSince(lastLivePoll)>=Double(viewOptions.refreshSeconds) else {return}
+    let tokens=SearchQueryOptions.tokens(query)
+    let minInterval=tokens==["sort:new"] ? max(Double(viewOptions.refreshSeconds),30) : Double(viewOptions.refreshSeconds)
+    guard autoUpdate,!checkingLive,!searching,!refreshing,!indexing,Date().timeIntervalSince(lastLivePoll)>=minInterval else {return}
     lastLivePoll=Date()
     let favoritesChanged=loadPins()
     checkingLive = true; defer { checkingLive = false }
@@ -940,7 +1317,7 @@ final class Model: ObservableObject {
       let note=update.watching ? (update.pending ?? 0 > 0 ? "Updating changed file properties…" : "Automatic updates active") : "Automatic updates unavailable; reopen the app to retry"
       if liveNote != note {liveNote=note}
       let revision = index + update.revision
-      if liveRevision != revision || favoritesChanged {queryViews.removeAll();queryOrder.removeAll()}
+      if liveRevision != revision || favoritesChanged {queryViews.removeAll();queryOrder.removeAll();firstScreens.removeAll()}
       if liveRevision != revision || (favoritesChanged && SearchQueryOptions.value("favorites",in:query)=="true") {onQueryChange(query,preserveSelection:true)}
       liveRevision = revision
     } catch {
@@ -990,6 +1367,7 @@ final class Model: ObservableObject {
     guard !indexing else {return}
     indexing=true;errorMessage=nil
     let index=scope.rawValue
+    if !properties {indexingTarget=scope.label;indexProgress=IndexingProgress(phase:.prepare)}
     enrichmentTask=Task {
       let deadline=Date().addingTimeInterval(300)
       var inspected=0,finished=false
@@ -1002,13 +1380,26 @@ final class Model: ObservableObject {
           guard !Task.isCancelled else {break}
           let reply=try JSONSerialization.jsonObject(with:Data(out.utf8)) as? [String:Any]
           if properties {inspected += reply?["inspected"] as? Int ?? 0;finished = reply?["pending"] as? Int == 0}
-          else {finished = reply?["ready"] as? Bool == true}
+          else {
+            finished = reply?["ready"] as? Bool == true
+            if !finished,let rows=reply?["rows"] as? Int,let bytes=reply?["bytesRead"] as? Int,let total=reply?["totalBytes"] as? Int,index==scope.rawValue {
+              let progress=LookupProgress(rows:rows,bytesRead:bytes,totalBytes:total,active:true)
+              indexProgress=progress.progress;showLookupProgress(progress)
+            }
+          }
           if finished {break}
         }
         if automatic && finished && !properties {preparedAutomatically.insert(index)}
         if !Task.isCancelled {showToast(finished ? "Search index ready" : "Progress saved; continue in settings")}
-      } catch {if !Task.isCancelled {errorMessage=error.localizedDescription}}
-      indexing=false;indexingStatus="Building index…"
+      } catch {
+        // Another job is already preparing this index: not an error, and no retry on every keystroke.
+        if error.localizedDescription.contains("another process holds") {
+          preparedAutomatically.insert(index)
+          liveNote="\(scope.label) is being prepared in the background; other scopes stay searchable"
+          showToast("Search index is being prepared in the background")
+        } else if !Task.isCancelled {errorMessage=error.localizedDescription}
+      }
+      finishIndexing()
       if errorMessage == nil {onQueryChange(query,force:true)}
     }
   }
@@ -1028,9 +1419,30 @@ final class Model: ObservableObject {
   }
 
   private func fetchSearch(_ query: String, index: String, offset: Int = 0, limit: Int = 1000, generation: Int? = nil,interactive:Bool=false,preview:Bool=false) async throws -> SearchReply {
+    #if FE_NATIVE_TESTS
+    testLastLimit=limit
+    if let testFetchPhase {return try await testFetchPhase(query,preview)}
+    if let testFetchSearch {return try testFetchSearch()}
+    #endif
     loadPins()
     let effectiveQuery=viewOptions.effectiveQuery(query,learning:display.habitRanking)
     ensureSearchService?()
+    return try await Self.serviceReply(effectiveQuery,index:index,offset:offset,limit:limit,generation:generation,interactive:interactive,preview:preview)
+  }
+
+  private func startPreview(_ query:String,index:String,limit:Int,generation:Int) -> Task<SearchReply,Error>? {
+    #if FE_NATIVE_TESTS
+    guard testFetchPhase==nil,testFetchSearch==nil else {return nil}
+    testLastLimit=limit
+    #endif
+    loadPins()
+    let effective=viewOptions.effectiveQuery(query,learning:display.habitRanking)
+    return Task.detached(priority:.userInitiated) {
+      try await Self.serviceReply(effective,index:index,offset:0,limit:limit,generation:generation,interactive:true,preview:true)
+    }
+  }
+
+  nonisolated private static func serviceReply(_ effectiveQuery:String,index:String,offset:Int,limit:Int,generation:Int?,interactive:Bool,preview:Bool) async throws -> SearchReply {
     let retryDeadline=Date().addingTimeInterval(10)
     var failure: Error = Self.serviceStarting
     for _ in 1...40 {
@@ -1055,38 +1467,44 @@ final class Model: ObservableObject {
     }
     throw failure
   }
-  static let serviceStarting=NSError(domain:"FindEverythingSocket",code:1,userInfo:[NSLocalizedDescriptionKey:"Search service is starting. Retry in a moment."])
-  private static let transientFailures=["Search service is starting. Retry in a moment.","Search service is unavailable","Search service timed out","Search service read failed"]
-  private static func transientFailure(_ error: Error) -> Bool {
+  nonisolated static let serviceStarting=NSError(domain:"FindEverythingSocket",code:1,userInfo:[NSLocalizedDescriptionKey:"Search service is starting. Retry in a moment."])
+  nonisolated private static let transientFailures=["Search service is starting. Retry in a moment.","Search service is unavailable","Search service timed out","Search service read failed"]
+  nonisolated private static func transientFailure(_ error: Error) -> Bool {
     let ns=error as NSError
     return ns.domain=="FindEverythingSocket" && transientFailures.contains(ns.localizedDescription)
   }
   private func fetchForQuery(_ query:String,index:String,offset:Int,limit:Int,generation:Int,preview:Bool=false) async throws -> SearchReply {
     guard !Task.isCancelled,generation==searchGeneration else {throw CancellationError()}
-    foregroundFetch?.cancel()
-    let id=UUID(),request=Task {try await fetchSearch(query,index:index,offset:offset,limit:limit,generation:generation,interactive:true,preview:preview)}
-    foregroundID=id;foregroundFetch=request
-    defer {if foregroundID==id {foregroundFetch=nil}}
-    return try await request.value
+    return try await fetchSearch(query,index:index,offset:offset,limit:limit,generation:generation,interactive:true,preview:preview)
   }
 
   private func startRange() -> Range<Int> {0..<min(resultCount,40)}
-  func requestResults(_ range: Range<Int>) {
-    guard !range.isEmpty, resultCount > 0, displayedQuery==viewKey,!searching,!indexing,!resultIsProvisional,!deferredSelectionRefresh else {return}
+  private func pendingPages() -> [Int] {
+    // Don't occupy the reader with five more pages while the user is still on row one.
+    // Only approach the next boundary when it is within one screen of the viewport.
+    guard !wantedResults.isEmpty,wantedResults.lowerBound<serverCount else {return []}
+    let near=max(0,wantedResults.lowerBound-Self.firstScreen)..<min(serverCount,wantedResults.upperBound+Self.firstScreen)
+    return VirtualResults<FEItem>.requests(visible:wantedResults,total:serverCount).filter {offset in
+      !resultCache.contains(offset) && near.overlaps(offset..<(offset+VirtualResults<FEItem>.pageSize))
+    }
+  }
+
+  func requestResults(_ visible: Range<Int>) {
+    let range=max(0,visible.lowerBound-resultPrefix.count)..<max(0,visible.upperBound-resultPrefix.count)
+    guard !range.isEmpty, serverCount > 0, displayedQuery==viewKey,!searching,!indexing,!resultIsProvisional,!usingPartialLookup,!usingEarlierLookup,lookupUnavailable==nil,!deferredSelectionRefresh else {return}
     wantedResults=range
-    guard resultTask == nil else {return}
-    let generation=searchGeneration,q=query,index=scope.rawValue
+    guard resultTask==nil,!refreshing,resultSnapshot != nil,!pendingPages().isEmpty else {return}
+    let generation=searchGeneration,q=query,index=scope.rawValue,key=viewKey
     resultTask=Task {
       defer {if generation==searchGeneration {resultTask=nil}}
       do {
         try await Task.sleep(nanoseconds:60_000_000)
         var attempted=Set<Int>()
-        while !Task.isCancelled,generation==searchGeneration {
-          let offsets=VirtualResults<FEItem>.requests(visible:wantedResults,total:resultCount)
-          guard let offset=offsets.first(where:{!resultCache.contains($0) && !attempted.contains($0)}) else {break}
+        while !Task.isCancelled,generation==searchGeneration,key==viewKey {
+          guard !refreshing,let offset=pendingPages().first(where:{!attempted.contains($0)}) else {break}
           attempted.insert(offset)
           let reply=try await fetchSearch(q,index:index,offset:offset,limit:VirtualResults<FEItem>.pageSize,generation:generation)
-          guard !Task.isCancelled,generation==searchGeneration else {return}
+          guard !Task.isCancelled,generation==searchGeneration,key==viewKey else {return}
           if !acceptResultPage(reply,offset:offset) {break}
         }
       }catch {
@@ -1095,18 +1513,22 @@ final class Model: ObservableObject {
     }
   }
 
+  func cancelBackgroundPaging() {
+    resultTask?.cancel()
+    resultTask = nil
+  }
   private func acceptResultPage(_ reply:SearchReply,offset:Int) -> Bool {
     guard let snapshot=resultSnapshot,let incoming=reply.snapshotId else {
       liveNote="Results cannot be paged until a stable snapshot is available";return false
     }
+    let visible=Set([VirtualResults<FEItem>.offset(for:wantedResults.lowerBound),VirtualResults<FEItem>.offset(for:max(0,wantedResults.upperBound-1))])
     guard snapshot==incoming else {
       if selectedRows.count>1 {deferSelectionRefresh()}
-      else {onQueryChange(query,preserveSelection:true,force:true)}
+      else if !wantedResults.isEmpty && visible.contains(offset) {onQueryChange(query,preserveSelection:true,force:true)}
       return false
     }
     let found=indexedItems(reply)
     resultCache.budget=resultBudget
-    let visible=Set([VirtualResults<FEItem>.offset(for:wantedResults.lowerBound),VirtualResults<FEItem>.offset(for:max(0,wantedResults.upperBound-1))])
     resultCache.insert(found,at:offset,cost:found.reduce(0){$0+$1.path.utf8.count*2+256},protecting:visible)
     guard resultCache.contains(offset) else {
       if visible.contains(offset) {liveNote="Visible result range exceeds RAM cache budget"}
@@ -1199,12 +1621,12 @@ final class Model: ObservableObject {
     let current = SearchQueryOptions.value(key, in: query)?.lowercased()
     let nextValue: String? = (current == value.lowercased()) ? nil : value
     query = SearchQueryOptions.setting(key, nextValue, in: query)
-    onQueryChange(query, force: true)
+    onQueryChange(query, force: true);focusSearch()
   }
 
   func clearActiveFilters() {
     var updated = query
-    for key in ["sort", "dm", "ext", "type", "size", "favorites", "in"] {
+    for key in FilterAttribute.editable.map(\.key) {
       updated = SearchQueryOptions.setting(key, nil, in: updated)
     }
     query = updated
@@ -1229,12 +1651,14 @@ final class Model: ObservableObject {
     guard !indexing, !backgroundSyncing else { return }
     let target = targetScope ?? scope
     backgroundSyncing = true
-    backgroundSyncNote = "Syncing \(target.label)…"
+    backgroundSyncNote = "Updating \(target.label)…"
     let index = target.rawValue
+    let budgetSeconds = silent ? "25" : "45"
+    let started = Date()
     backgroundSyncTask = Task {
       defer { backgroundSyncing = false; backgroundSyncNote = "" }
       do {
-        let out = try await runTool(["catch-up", "auto", "--index", index, "--json"])
+        let out = try await runTool(["catch-up", "auto", "--index", index, "--seconds", budgetSeconds, "--json"])
         guard let reply = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any] else {
           if !silent { errorMessage = "Invalid catch-up response" }
           return
@@ -1242,27 +1666,35 @@ final class Model: ObservableObject {
         let recorded = reply["recorded"] as? Int ?? 0
         let synced = reply["synced"] as? Bool ?? false
         let remaining = reply["remainingBehind"] as? Int ?? 0
+        let unfinishedFolders = (reply["remainingRoots"] as? [String])?.count ?? 0
         let text = reply["contents"] as? [String: Any]
         let processed = text?["processed"] as? Int ?? 0
+        let elapsedMs = (reply["elapsedMs"] as? Int).map { Double($0) / 1000.0 } ?? max(0.1, Date().timeIntervalSince(started))
+        let secs = String(format: "%.1fs", elapsedMs)
         if recorded > 0 { await loadIndexes() }
-        if target == scope && !indexing && (recorded > 0 || processed > 0) {
-          onQueryChange(query, preserveSelection: true, force: true)
+        if target == scope && !indexing {
+          if recorded > 0 || processed > 0 {
+            onQueryChange(query, preserveSelection: true, force: true)
+          } else if !silent && selectedRows.count <= 1 && SearchQueryOptions.value("sort", in: query) == "new" {
+            onQueryChange(query, preserveSelection: true, force: true)
+          }
         }
         if let failure = text?["error"] as? String {
           if !silent { errorMessage = "Document refresh failed: \(failure)" }
         } else if (text?["pending"] as? Int ?? 0) > 0 {
-          if !silent { showToast("Document refresh incomplete. Run Smart Catch-Up again to continue.") }
+          if !silent { showToast("Document refresh incomplete (\(secs)). Run Update again to continue.") }
         } else if recorded > 0 {
           if !silent {
-            if synced { showToast("Synced \(recorded) recent paths in \(target.label)") }
-            else { showToast("Recorded \(recorded) paths (\(remaining) pending sync)") }
+            if unfinishedFolders > 0 { showToast("Synced \(recorded) paths (\(secs)) · \(unfinishedFolders) folder\(unfinishedFolders == 1 ? "" : "s") continue next run") }
+            else if synced { showToast("Synced \(recorded) paths in \(target.label) (\(secs))") }
+            else { showToast("Recorded \(recorded) paths (\(remaining) pending sync · \(secs))") }
           }
         } else if processed > 0 && !(reply["remainingRoots"] as? [String] ?? []).isEmpty {
-          if !silent { showToast("Documents checked · Folder sync continues on the next sync") }
+          if !silent { showToast("Documents checked (\(secs)) · Folder sync continues next run") }
         } else if processed > 0 {
-          if !silent { showToast("Checked \(processed) documents in \(target.label)") }
+          if !silent { showToast("Checked \(processed) documents in \(target.label) (\(secs))") }
         } else if !silent {
-          showToast("\(target.label) is up to date")
+          showToast(unfinishedFolders > 0 ? "No changes yet (\(secs)) · \(unfinishedFolders) folder\(unfinishedFolders == 1 ? "" : "s") continue next run" : "\(target.label) up to date (\(secs))")
         }
       } catch {
         if !Task.isCancelled && !silent { errorMessage = error.localizedDescription }
@@ -1550,8 +1982,11 @@ final class Model: ObservableObject {
             if self.enrichmentTask?.isCancelled == true { p.terminate() }
           }
         }
+        let limit = args.first == "learn" ? 4 : args.first == "combine" ? 320 : args.first == "semantic" && args.contains("setup") ? 190 : 130
+        var timedOut = false
         let timeout = DispatchWorkItem {
           if p.isRunning {
+            errorLock.lock(); timedOut = true; errorLock.unlock()
             p.terminate()
             DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
               if p.isRunning { kill(p.processIdentifier, SIGKILL) }
@@ -1560,7 +1995,7 @@ final class Model: ObservableObject {
         }
         let streaming=args.contains("--progress-json")
         // The supervisor owns active-time budgets; a pause must not hit this wall timer.
-        if !streaming {DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "learn" ? 4 : args.first == "combine" ? 320 : args.first == "semantic" && args.contains("setup") ? 190 : 130), execute: timeout)}
+        if !streaming {DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(limit), execute: timeout)}
         var protocolError: Error?
         let data: Data
         if streaming {
@@ -1582,8 +2017,13 @@ final class Model: ObservableObject {
         errors.fileHandleForReading.readabilityHandler = nil
         if let protocolError {cont.resume(throwing:protocolError)}
         else if p.terminationStatus != 0 {
-          errorLock.lock(); let message = String(data: errorData, encoding: .utf8) ?? ""; errorLock.unlock()
-          cont.resume(throwing: NSError(domain: "fe", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: message.isEmpty ? "Index or search failed (\(p.terminationStatus)). Retry or check fe status." : message.trimmingCharacters(in: .whitespacesAndNewlines)]))
+          errorLock.lock(); let message = String(data: errorData, encoding: .utf8) ?? ""; let stopped = timedOut; errorLock.unlock()
+          let command = args.first ?? "fe"
+          let text = stopped ? "\(command) took longer than \(limit) s and was stopped. Saved progress is kept; retry later."
+            : !message.isEmpty ? message.trimmingCharacters(in: .whitespacesAndNewlines)
+            : p.terminationReason == .uncaughtSignal ? "\(command) was stopped by macOS (signal \(p.terminationStatus)), for example under memory pressure. Saved progress is kept; retry."
+            : "\(command) failed (exit \(p.terminationStatus)). Retry or check fe status."
+          cont.resume(throwing: NSError(domain: "fe", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: text]))
         } else { cont.resume(returning: String(data: data, encoding: .utf8) ?? "") }
       }
     }
@@ -1595,7 +2035,7 @@ final class Model: ObservableObject {
     guard !selectionNeedsConfirmation,displayedQuery==viewKey else {return nil};return cachedResult(at:selected)
   }
   var canSearchWeb:Bool {
-    !selectionNeedsConfirmation && !indexing && errorMessage == nil && inputHint == nil && displayedQuery==viewKey && ResultNavigation.shouldSearchWeb(count:resultCount,searching:searching,query:query)
+    !selectionNeedsConfirmation && !indexing && errorMessage == nil && inputHint == nil && displayedQuery==viewKey && !resultIsProvisional && !usingPartialLookup && !usingEarlierLookup && lookupUnavailable==nil && ResultNavigation.shouldSearchWeb(count:resultCount,searching:searching,query:query)
   }
 
   var visibleItems: [FEItem] {
@@ -1623,18 +2063,19 @@ final class Model: ObservableObject {
     if resultIsProvisional && rows.contains(where:{cachedResult(at:$0)==nil}) {
       actionFailure("Wait for the current search to finish");return
     }
-    let offsets=Set(rows.map{VirtualResults<FEItem>.offset(for:$0)})
+    let prefix=resultPrefix,local=rows.filter{$0<prefix.count}.map{prefix[$0]},searchRows=rows.filter{$0>=prefix.count}.map{$0-prefix.count}
+    let offsets=Set(searchRows.map{VirtualResults<FEItem>.offset(for:$0)})
     guard offsets.count<=100 else {actionFailure("Selection spans too many pages; narrow the selection");return}
     let currentQuery=query,index=scope.rawValue
     Task {
       do {
-        let found=try await ResultSelection.resolve(rows,pageSize:VirtualResults<FEItem>.pageSize,
-          cached:{self.cachedResult(at:$0)},fetch:{offset in
+        let found=local+(searchRows.isEmpty ? [] : try await ResultSelection.resolve(searchRows,pageSize:VirtualResults<FEItem>.pageSize,
+          cached:{self.resultCache.value(at:$0)},fetch:{offset in
             guard snapshot != nil else {throw NSError(domain:"FindEverything",code:1,userInfo:[NSLocalizedDescriptionKey:"Wait for the result snapshot"])}
             let reply=try await self.fetchSearch(currentQuery,index:index,offset:offset,limit:VirtualResults<FEItem>.pageSize,generation:generation)
             guard reply.snapshotId==snapshot else {throw CancellationError()}
             return self.indexedItems(reply)
-          },isCurrent:{generation==self.searchGeneration && chosen==self.selectedRows && snapshot==self.resultSnapshot})
+          },isCurrent:{generation==self.searchGeneration && chosen==self.selectedRows && snapshot==self.resultSnapshot}))
         action(found)
       } catch is CancellationError {actionFailure("Results or selection changed; select files again")}
       catch {actionFailure("Could not load selection: \(error.localizedDescription)")}
@@ -1700,7 +2141,7 @@ final class Model: ObservableObject {
   func selectAllResults() {
     guard canInteractWithResults, resultCount > 0 else { return }
     let limit = min(resultCount, 1000)
-    let start = windowStart
+    let start = windowStart == 0 ? 0 : windowStart + resultPrefix.count
     let end = min(resultCount, start + limit)
     let range = start..<end
     guard !range.isEmpty else { return }
@@ -1848,6 +2289,7 @@ final class Model: ObservableObject {
     onQueryChange(query);focusSearch()
   }
   func reveal(_ p: String) {
+    recordOpen(p)
     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)])
     hidePanel?()
   }
@@ -1865,6 +2307,7 @@ final class Model: ObservableObject {
     hidePanel?()
   }
   func quickLook(_ p: String) {
+    recordOpen(p)
     showQuickPreview?(p)
   }
   func trash(_ p: String) {
@@ -1940,6 +2383,7 @@ final class Model: ObservableObject {
   func copyPath(_ p: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(p, forType: .string)
+    recordOpen(p)
     showToast("Path copied")
   }
   func copyName(_ p: String) {
@@ -2006,7 +2450,7 @@ final class Model: ObservableObject {
       ActItem(title: "Search in This Folder", hint: "⌘⌥F") {m,_ in m.performSelected(.folder)},
       ActItem(title: "Reveal in Finder", hint: "⌘O") { m, _ in m.revealSelection() },
       ActItem(title: "Open With…", hint: "→") { m, _ in m.pushOpenWith() },
-      ActItem(title: "Open in Terminal", hint: "⌘T") { m, p in m.openTerminal(p) },
+      ActItem(title: "Open in Terminal", hint: "⌘⌥T") { m, p in m.openTerminal(p) },
       ActItem(title: "Quick Look Preview", hint: "Space / ⌘Y") { m, _ in m.performSelected(.preview) },
       ActItem(title: "Focus Search", hint: "⌘F") {m,_ in m.focusSearch(selectAll:true)},
       ActItem(title:isPinned ? "Remove from favorites" : "Add to favorites",hint:"⌘P") {m,p in m.togglePin(p)},
@@ -2049,7 +2493,9 @@ final class Model: ObservableObject {
       ActItem(title: "Move to Trash", hint: "⌘⌫") { m, p in m.trash(p) },
       ActItem(title: "Quit Find Everything", hint: "⌘Q") { _, _ in NSApp.terminate(nil) },
     ]
-    return list.filtered(actFilter)
+    let uninstall=selectedRows.count==1 && UninstallStore.eligible(curPath)
+      ? [ActItem(title:"Uninstall…",hint:"") {m,p in m.reviewUninstall(p)}] : []
+    return (uninstall+list).filtered(actFilter)
   }
 
   func pushOpenWith() {
@@ -2080,7 +2526,7 @@ final class Model: ObservableObject {
 extension Model {
   func testSeed(paths:[String],query:String,snapshot:String?,selection:IndexSet,lead:Int,total:Int,provisional:Bool=false) {
     searchTask?.cancel();resultTask?.cancel()
-    self.query=query;displayedQuery=viewKey;searching=false;indexing=false;inputHint=nil
+    self.query=query;lastInput=query;displayedQuery=viewKey;searching=false;indexing=false;inputHint=nil
     items=paths.map{FEItem(path:$0)};resultCache.removeAll()
     resultCache.insert(items,at:0,cost:items.reduce(0){$0+$1.path.utf8.count*2+256})
     totalMatches=total;resultSnapshot=snapshot;resultIsProvisional=provisional
@@ -2096,7 +2542,10 @@ extension Model {
     publishFinalReply(reply,query:query,start:0,publishedPreview:false,preserveSelection:true,initialSelection:initialSelection,initialLead:initialLead).published
   }
   var testPendingQuickAction:Bool {pendingQuickAction != nil}
-  func testCancelSearch() {searchGeneration += 1;searchTask?.cancel();searchTask=nil}
+  var testPaging:Bool {resultTask != nil}
+  func testWaitForPage() async {await resultTask?.value}
+  func testWaitForSearch() async {await searchTask?.value}
+  func testCancelSearch() {searchGeneration += 1;searchTask?.cancel();searchTask=nil;foregroundFetch?.cancel();foregroundFetch=nil}
 }
 #endif
 
@@ -2122,68 +2571,105 @@ func relTime(_ d:Date?,now:Date=Date()) -> String {
   return "\(Int(s / 31536000))y"
 }
 
+enum ResultSection: Hashable {
+  case group(id: String, title: String, icon: String, count: Int, collapsed: Bool)
+  case all
+}
+
+/// A small label with a hairline that separates the foldable blocks from the full list.
+/// The result table handles clicks on it (cells do not receive mouse events).
+struct ResultSectionMarker: View {
+  static let height: CGFloat = 22
+  let section: ResultSection
+  var body: some View {
+    switch section {
+    case .group(_, let title, _, let count, let collapsed):
+      line(icon: collapsed ? "chevron.right" : "chevron.down", title: title, count: count)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title), \(count) items, \(collapsed ? "collapsed" : "expanded")")
+        .accessibilityAddTraits(.isHeader)
+    case .all:
+      line(icon: "list.bullet", title: "All files", count: nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+  }
+  private func line(icon: String, title: String, count: Int?) -> some View {
+    HStack(spacing: 6) {
+      Image(systemName: icon).font(.system(size: 9, weight: .semibold)).frame(width: 10)
+      Text(title.uppercased()).font(.system(size: 9, weight: .semibold)).tracking(0.6)
+      if let count { Text("\(count)").font(.system(size: 9)).foregroundStyle(.tertiary) }
+      Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
+    }
+    .foregroundStyle(.secondary)
+    .padding(.horizontal, 14)
+    .frame(height: Self.height)
+    .contentShape(Rectangle())
+  }
+}
+
 struct RowView: View {
   var narrow = false
-  @EnvironmentObject var m: Model
+  // The virtual table already refreshes visible cells on selection, metadata or display changes.
+  let display:DisplayPreferences
+  let sort:String?
   @Environment(\.colorScheme) var scheme
   let item: FEItem
   let selected: Bool
   let meta: [FileAttributeKey: Any]?
   var pinned = false
   var stripe = false
-  var palette: SearchPalette { .forScheme(scheme) }
-  var label: Color { selected && palette.theme.gradient ? .white : palette.text }
-  var secondary: Color { selected ? label : palette.muted }
   var directory: Bool { item.indexedDirectory ?? ((meta?[.type] as? FileAttributeType) == .typeDirectory) }
   var fullDirectory: String { (item.path as NSString).deletingLastPathComponent.replacingOccurrences(of:Model.homeDirectory,with:"~") }
   var sizeValue: Double? {
-    let sort = SearchQueryOptions.value("sort",in:m.query)
     if sort == "big" || sort == "small" { return item.indexedSize }
     return item.indexedSize ?? (meta?[.size] as? NSNumber)?.doubleValue
   }
   var modifiedValue: Date? {
     let cached = item.indexedMtime.map { Date(timeIntervalSince1970:$0/1000) }
-    let sort = SearchQueryOptions.value("sort",in:m.query)
     if sort == "new" || sort == "old" { return cached }
     return cached ?? meta?[.modificationDate] as? Date
   }
   var body: some View {
+    let palette=SearchPalette.forScheme(scheme)
+    let label:Color=selected && palette.theme.gradient ? .white : palette.text
+    let secondary=selected ? label : palette.muted
     HStack(spacing: 10) {
       // Keep the header's filter-button gutter even when file icons are hidden.
       Group {
-        if m.display.showIcons { Image(nsImage:ResultIcons.icon(for:item.path,directory:directory)).resizable() }
+        if display.showIcons { Image(nsImage:ResultIcons.icon(for:item.path,directory:directory)).resizable() }
         else { Color.clear }
-      }.frame(width:m.display.compact ? 16 : 24,height:m.display.compact ? 16 : 24)
-      if m.display.compact && m.display.showPath && !narrow {
+      }.frame(width:display.compact ? 16 : 24,height:display.compact ? 16 : 24)
+      if display.compact && display.showPath && !narrow {
         HStack(spacing:4) {
           if pinned {Image(systemName:"star.fill").font(.system(size:10)).foregroundStyle(secondary).accessibilityLabel("Favorite")}
-          Text(item.name).font(.system(size:m.display.fontSize,weight:selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
-        }.foregroundStyle(label).frame(minWidth:96,maxWidth:m.display.nameColumnWidth,alignment:.leading).layoutPriority(1)
-        Text(fullDirectory).font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle).frame(minWidth:120,maxWidth:.infinity,alignment:.leading)
+          Text(item.name).font(.system(size:display.fontSize,weight:selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
+        }.foregroundStyle(label).frame(minWidth:96,maxWidth:display.nameColumnWidth,alignment:.leading).layoutPriority(1)
+        Text(fullDirectory).font(.system(size:display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle).frame(minWidth:120,maxWidth:.infinity,alignment:.leading)
       } else {
         VStack(alignment:.leading,spacing:3) {
           HStack(spacing:4) {
             if pinned {Image(systemName:"star.fill").font(.system(size:10)).foregroundStyle(secondary).accessibilityLabel("Favorite")}
-            Text(item.name).font(.system(size:m.display.fontSize,weight:selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
+            Text(item.name).font(.system(size:display.fontSize,weight:selected ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
           }.foregroundStyle(label)
-          if !m.display.compact && m.display.showPath { Text(fullDirectory).font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle) }
+          if !display.compact && display.showPath { Text(fullDirectory).font(.system(size:display.fontSize-1)).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle) }
         }.frame(minWidth:96,maxWidth:.infinity,alignment:.leading)
       }
-      if m.display.showType && !narrow { Text(directory ? "Folder" : (item.path as NSString).pathExtension.uppercased()).lineLimit(1).frame(width:48,alignment:.leading) }
-      if m.display.showSize { Text(directory ? "—" : sizeValue.map(humanSize) ?? "—").monospacedDigit().frame(width:68,alignment:.trailing) }
-      if m.display.showModified {
+      if display.showType && !narrow { Text(ResultFileType.label(for:item.path,directory:directory)).lineLimit(1).frame(width:48,alignment:.leading) }
+      if display.showSize { Text(directory ? "—" : sizeValue.map(humanSize) ?? "—").monospacedDigit().frame(width:68,alignment:.trailing) }
+      if display.showModified {
         Text(modifiedValue.map {relTime($0)} ?? "—")
           .monospacedDigit().frame(width:72,alignment:.trailing)
           .help(modifiedValue.map{DateFormatter.localizedString(from:$0,dateStyle:.medium,timeStyle:.medium)} ?? "Modification date is not indexed")
       }
     }
-    .font(.system(size:m.display.fontSize-1)).foregroundStyle(secondary)
-    .padding(.horizontal,14).padding(.vertical,m.display.compact ? 5 : 8)
-    .frame(minHeight:m.display.compact ? 28 : 44)
+    .font(.system(size:display.fontSize-1)).foregroundStyle(secondary)
+    .padding(.horizontal,14).padding(.vertical,display.compact ? 5 : 8)
+    .frame(minHeight:display.compact ? 28 : 44)
     .background {
       if selected && palette.theme.gradient { palette.fill }
       else if selected { palette.highlight }
-      else { stripe && m.display.stripedRows ? palette.stripe : palette.paper }
+      else { stripe && display.stripedRows ? palette.stripe : palette.paper }
     }
     .overlay(alignment:.leading) {
       if selected && !palette.theme.gradient { Rectangle().fill(palette.accentText).frame(width:3) }
@@ -2439,6 +2925,7 @@ struct SearchView: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      SearchTabBar(palette:palette)
       HStack(spacing: 8) {
         HStack(spacing: 9) {
           Image(systemName: "magnifyingglass").font(.system(size:16,weight:.medium)).foregroundStyle(palette.accentText)
@@ -2570,6 +3057,8 @@ struct SearchView: View {
           } else if m.needsIndex {
             Button("Index \(m.scope.label)") { m.rebuild() }.disabled(m.indexing)
             Button("Index Folder…") { m.indexFolder() }.disabled(m.indexing)
+          } else if SearchRecovery.needsPreparation(error) {
+            Button("Prepare") {m.prepareLookup()}.disabled(m.indexing)
           } else if m.errorMessage != nil { Button("Retry") { m.onQueryChange(m.query) }.disabled(m.indexing) }
         }.padding(10)
       }
@@ -2581,32 +3070,43 @@ struct SearchView: View {
               .foregroundStyle(.secondary)
             Button("Stop") { m.stopIndexing() }
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if m.items.isEmpty {
-          VStack(spacing: 6) {
-            Text(m.indexing ? "Your files will appear when the index is ready" : m.searching ? "Searching…" : m.needsIndex ? "No saved index for this scope" : m.unknownProperties>0 ? "No matches with known file properties" : "No matches")
-              .font(.system(size: 12)).foregroundStyle(.secondary)
-            if !m.indexing && !m.searching && m.errorMessage == nil && m.query.count > 1 {
-              Text(m.unknownProperties>0 ? "Size/date are unknown for \(m.unknownProperties) matching paths. See Search details." : "Try a name, ext:pdf, or open search help.")
-                .font(.system(size: 10)).foregroundStyle(.tertiary)
-            }
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !m.showingCurrentResults && !m.items.isEmpty {
+          Color.clear
         } else {
           HStack(spacing: 0) {
             VirtualResultTable(narrow:narrow) {item,row in
               AnyView(VStack(spacing:0) {
                 if m.hasResultGroups {
                   Text(m.headerBefore(row) ?? "").font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,14).frame(height:20)
+                } else {
+                  ForEach(m.sectionMarkers(at:row),id:\.self) {section in ResultSectionMarker(section:section)}
                 }
-                RowView(narrow:narrow,item:item,selected:m.selectedRows.contains(row),meta:(item.indexedSize == nil || item.indexedDirectory == nil) ? m.meta(for:item.path) : nil,
-                              pinned:m.pinnedSet.contains(item.path),stripe:row % 2 == 1)
-                .environmentObject(m)
+                RowView(narrow:narrow,display:m.display,sort:SearchQueryOptions.value("sort",in:m.query),
+                        item:item,selected:m.selectedRows.contains(row),meta:(item.indexedSize == nil || item.indexedDirectory == nil) ? m.meta(for:item.path) : nil,
+                        pinned:m.pinnedSet.contains(item.path),stripe:row % 2 == 1)
               })
             }
             if m.showDetail, let it = m.currentItem {
               Divider()
               DetailView(item: it)
                 .frame(width: 280)
+            }
+          }
+          .overlay {
+            if m.items.isEmpty && m.resultPrefix.isEmpty && !m.emptySearchMessage.isEmpty {
+              VStack(spacing: 6) {
+                Text(m.emptySearchMessage)
+                  .font(.system(size: 12)).foregroundStyle(.secondary)
+                if m.showingCurrentResults, m.lookupUnavailable == "prepare" {
+                  Button("Prepare") {m.prepareLookup()}.disabled(m.indexing)
+                } else if m.showingCurrentResults, m.lookupUnavailable == "busy" {
+                  Button("Retry") {m.onQueryChange(m.query,force:true)}
+                } else if !m.indexing && !m.searching && m.errorMessage == nil && m.query.count > 1 && (m.resultCountIsExact || m.unknownProperties>0) {
+                  Text(m.unknownProperties>0 ? "Size/date are unknown for \(m.unknownProperties) matching paths. See Search details." : "Try a name, ext:pdf, or open search help.")
+                    .font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
+              }
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
           }
         }
@@ -2617,6 +3117,7 @@ struct SearchView: View {
           Button { m.showOptions = true } label: { Image(systemName:"info.circle").frame(width:16,height:16) }
             .buttonStyle(.plain).help("Search details and index coverage").accessibilityLabel("Search details")
         if m.indexing {IndexingFooter(palette:palette)}
+        else if m.lookupProgress?.active == true {IndexingFooter(palette:palette,readOnly:true)}
         else if m.backgroundSyncing {
           HStack(spacing: 6) {
             ProgressView().controlSize(.mini)
@@ -2635,6 +3136,12 @@ struct SearchView: View {
         }
         else if let hint=m.inputHint {
           Text(hint).font(.system(size:10)).foregroundStyle(palette.muted).lineLimit(1)
+        } else if let archive=m.restoreFromToast {
+          HStack(spacing:5) {
+            Text(m.toast.isEmpty ? "Uninstall archive saved" : m.toast).font(.system(size:10)).lineLimit(1)
+            Button("Restore") {m.restoreUninstalled(archive)}.controlSize(.small).disabled(m.uninstallBusy)
+            Button {m.restoreFromToast=nil} label:{Image(systemName:"xmark")}.buttonStyle(.plain).accessibilityLabel("Dismiss uninstall message")
+          }
         } else if !m.toast.isEmpty {
           Text(m.toast).font(.system(size: 10))
             .foregroundStyle(.secondary)
@@ -2645,6 +3152,10 @@ struct SearchView: View {
         }
         if !m.indexing {
         Spacer()
+        if let partial=m.lookupFooter {
+          Text(partial).font(.system(size:10,weight:.medium)).lineLimit(1)
+            .padding(.horizontal,6).padding(.vertical,2).background(palette.paper,in:Capsule()).help(m.searchNote)
+        }
         if m.dateCoverageWarning {
           Label("Dates may be incomplete",systemImage:"clock.badge.exclamationmark")
             .font(.system(size:10)).foregroundStyle(palette.muted)
@@ -2654,10 +3165,26 @@ struct SearchView: View {
           Button {m.performSelected(.folder)} label:{Image(systemName:"folder.badge.gearshape").frame(width:16,height:16)}
             .buttonStyle(.plain).help("Search in selected folder · ⌥-Click row · ⌘⌥F").accessibilityLabel("Search in selected folder")
         }
+        Button { m.smartCatchUp() } label: {
+          HStack(spacing: 4) {
+            if m.backgroundSyncing {
+              ProgressView().controlSize(.mini).scaleEffect(0.75)
+            } else {
+              Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 10.5, weight: .medium))
+            }
+            Text(m.backgroundSyncing ? "Updating…" : "Update").font(.system(size: 10.5, weight: .medium))
+          }
+          .padding(.horizontal, 7).padding(.vertical, 2)
+          .background(palette.paper, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(m.indexing || m.backgroundSyncing || m.needsIndex)
+        .help("Quick index update (changed files only, zero writes if up to date) · ⌘⌥R")
+        .accessibilityLabel("Update index")
         Button {m.refreshResults()} label:{Image(systemName:"arrow.clockwise").frame(width:16,height:16)}
           .buttonStyle(.plain).help("Refresh results · ⌘R").accessibilityLabel("Refresh results")
-        Text(!m.items.isEmpty
-          ? m.showingStartupCache ? "\((m.totalMatches ?? m.items.count).formatted()) cached paths" : "\((m.totalMatches ?? m.items.count).formatted())\(m.resultIsProvisional ? "+" : "") results · \(m.lastMs) ms"
+        Text(m.showingCurrentResults && !m.items.isEmpty
+          ? m.showingStartupCache ? "\((m.totalMatches ?? m.items.count).formatted()) cached paths" : "\((m.totalMatches ?? m.items.count).formatted()) \(m.resultCountIsExact ? "results" : "results so far") · \(m.lastMs) ms"
           : m.scope.label)
           .font(.system(size: 11)).monospacedDigit().foregroundStyle(palette.muted)
         Button { m.showHelp = true } label: {
@@ -2682,6 +3209,7 @@ struct SearchView: View {
         }
       }
     }
+    .sheet(item:$m.uninstallPlan) {plan in AppUninstallView(plan:plan).environmentObject(m)}
     .onChange(of:m.columnFilter) {value in if value == nil {if m.resultFocused {m.focusResults()} else {m.focusSearch()}}}
     .overlay(alignment: .center) {
       if m.showHelp {
@@ -2795,7 +3323,8 @@ struct HelpView: View {
     ("Actions", "⌘K or Tab · type to filter · → submenu · ← back"),
     ("File", "⌘C path · ⌘⇧C name · ⌘⌥C file · ⌘⌥⇧C contents"),
     ("File 2", "⌘I info · ⌘P pin · ⌘⌫ trash"),
-    ("Tools", "⌘T terminal · ⌘R refresh results · ⌘⇧R rebuild index"),
+    ("Search tabs", "⌘T new · ⌘W close · ⌘⇧T reopen · ⌃Tab next · ⌃⇧Tab previous"),
+    ("Tools", "⌘⌥T terminal · ⌘R refresh results · ⌘⇧R rebuild index"),
     ("Scope", "⌘1–⌘6 · ⌘⌥← ⌘⌥→ cycle"),
     ("Query", "ext:md · *.pdf · type:image · !tmp · \"exact\" · a|b"),
     ("Query 2", "audio: duration:<1s · channels:1 · samplerate:>=44.1k"),
@@ -2847,7 +3376,7 @@ final class KeyPanel: NSPanel {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   static var shared: AppDelegate!
   let model = Model()
   var panel: KeyPanel!
@@ -2861,6 +3390,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   var keyMonitor: Any?
   var serviceProcess: Process?
   var terminationSignal: DispatchSourceSignal?
+  private var visibilityPollTimer: Timer?
+
+  private func startVisibilityPolling() {
+    guard visibilityPollTimer == nil else { return }
+    visibilityPollTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+      Task { @MainActor in
+        guard let self else { return }
+        guard self.panel?.isVisible == true else { self.stopVisibilityPolling(); return }
+        await self.model.pollLookupProgress(); await self.model.pollUpdates()
+      }
+    }
+  }
+
+  private func stopVisibilityPolling() {
+    visibilityPollTimer?.invalidate()
+    visibilityPollTimer = nil
+    model.cancelBackgroundPaging()
+  }
+
+  private func hidePanelWindow() {
+    panel?.orderOut(nil)
+    stopVisibilityPolling()
+  }
+
+  func windowWillClose(_ notification: Notification) { stopVisibilityPolling() }
+  func applicationDidResignActive(_ notification: Notification) {
+    if panel?.hidesOnDeactivate == true || panel?.isVisible != true { stopVisibilityPolling() }
+  }
 
   func applicationDidFinishLaunching(_ n: Notification) {
     AppDelegate.shared = self
@@ -2891,9 +3448,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let host = NSHostingView(rootView: RootView().environmentObject(model))
     p.contentView = host
     p.center()
+    p.delegate = self
     panel = p
 
-    model.hidePanel = { [weak self] in if self?.model.windowMode != true { self?.panel?.orderOut(nil) } }
+    model.hidePanel = { [weak self] in if self?.model.windowMode != true { self?.hidePanelWindow() } }
     model.toggleWindowMode = { [weak self] in self?.switchWindowMode() }
     model.updateDockVisibility = { [weak self] in self?.applyDockVisibility() }
     model.showQuickPreview = { [weak self] path in guard let self else {return};self.quickPreview.toggle(path,parent:self.panel,autoplay:self.model.viewOptions.autoplayPreview) }
@@ -2912,9 +3470,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     applyWindowMode()
     startSearchService()
-    Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-      Task { @MainActor in guard let self, self.panel?.isVisible == true else { return }; await self.model.pollUpdates() }
-    }
     // A local monitor sees every key BEFORE the responder chain — the
     // text field's editor would otherwise swallow arrows, return and
     // characters long before they reached the panel's keyDown.
@@ -2969,7 +3524,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // These work from anywhere — panel open, action menu open, typing.
     switch (mods, ev.keyCode) {
     case ([.command], 12): NSApp.terminate(nil); return true      // ⌘Q
-    case ([.command], 13): panel?.orderOut(nil); return true      // ⌘W
+    case ([.command],17): m.newTab();return true
+    case ([.command,.shift],17): m.newTab(reopen:true);return true
+    case ([.control],48): m.cycleTab(1);return true
+    case ([.control,.shift],48): m.cycleTab(-1);return true
+    case ([.command], 13): menuCloseWindow(); return true      // ⌘W
     case ([.command, .shift], 13): switchWindowMode(); return true
     case ([.command], 43): m.showOptions.toggle(); return true
     case ([.command, .shift], 2): m.saveSearch(); return true
@@ -3075,7 +3634,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if let it = m.currentItem { m.reveal(it.path) }
       return true
     case ([], 53):                                                // esc
-      if m.resultFocused {m.focusSearch()} else if !m.query.isEmpty {m.clearQuery()} else {panel?.orderOut(nil)}
+      if m.resultFocused {m.focusSearch()} else if !m.query.isEmpty {m.clearQuery()} else {hidePanelWindow()}
       return true
     case ([.command], 6):                                         // ⌘Z
       if m.inputFocus == .search, m.restoreClearedQuery() {return true}
@@ -3113,7 +3672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if let it = m.currentItem { m.copyFile(it.path) }; return true
     case ([.command, .option, .shift], 8):                        // ⌘⌥⇧C
       if let it = m.currentItem { m.copyContents(it.path) }; return true
-    case ([.command], 17):                                        // ⌘T
+    case ([.command,.option], 17):                                // ⌘⌥T
       if let it = m.currentItem { m.openTerminal(it.path) }; return true
     case ([.command], 16):                                        // ⌘Y
       m.performSelected(.preview);return true
@@ -3175,6 +3734,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           _ = handleKey(ev)
         }
       }
+    case "toggle-recents": model.toggleSection("recent")
+    case "toggle-apps": model.toggleSection("apps")
     case "state":
       let m = model
       let s = """
@@ -3185,21 +3746,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showActions=\(m.showActions) filter=\(m.actFilter)
         pinned=\(m.pinnedPaths) lastMs=\(m.lastMs) toast=\(m.toast)
         help=\(m.showHelp) sec=\(m.visibleItems.indices.prefix(6).map { m.headerBefore($0) ?? "-" })
+        prefix=\(m.resultPrefix.count) count=\(m.resultCount) note=\(m.searchNote.prefix(80))
+        rows=\((0..<min(m.resultCount,24)).map { m.sectionMarkers(at:$0).map { "[\($0)] " }.joined() + (m.cachedResult(at:$0)?.name ?? "…") })
         visible=\(panel?.isVisible == true)
         """
       try? s.write(toFile: "/tmp/fe-state",
                    atomically: true, encoding: .utf8)
     case "show": showPanel()
-    case "hide": panel?.orderOut(nil)
+    case "hide": hidePanelWindow()
     default: break
     }
   }
 
   @objc func showPanel() {
     model.refreshNewestOnReopen()
+    model.loadTopApps()
     preparePanelFocus()
     panel?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+    startVisibilityPolling()
     // Target the search field directly; never send selectAll to the results table.
     DispatchQueue.main.async { [weak self] in self?.focusPanelSearch() }
   }
@@ -3240,13 +3805,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     fileMenu.addItem(menuAction("Open Containing Folder", #selector(menuOpenFolder), "", target: self))
     fileMenu.addItem(menuAction("Reveal in Finder", #selector(menuRevealInFinder), "o", target: self))
     fileMenu.addItem(menuAction("Quick Look Preview", #selector(menuQuickLook), "y", target: self))
-    fileMenu.addItem(menuAction("Open in Terminal", #selector(menuOpenTerminal), "t", target: self))
+    fileMenu.addItem(menuAction("Open in Terminal", #selector(menuOpenTerminal), "t", modifiers: [.command,.option], target: self))
     fileMenu.addItem(.separator())
     fileMenu.addItem(menuAction("Add Folder or Project to Index…", #selector(chooseFolder), "", target: self))
     fileMenu.addItem(menuAction("Extend Current Index with Folder…", #selector(menuExtendFolder), "", target: self))
     fileMenu.addItem(menuAction("De-index Folder…", #selector(menuDeindexFolder), "", target: self))
     fileMenu.addItem(.separator())
-    fileMenu.addItem(menuAction("Close Window", #selector(menuCloseWindow), "w", target: self))
+    fileMenu.addItem(menuAction("New Search Tab", #selector(menuNewTab), "t", target: self))
+    fileMenu.addItem(menuAction("Reopen Closed Search Tab", #selector(menuReopenTab), "t", modifiers:[.command,.shift], target:self))
+    fileMenu.addItem(menuAction("Close Tab or Window", #selector(menuCloseWindow), "w", target: self))
     fileItem.submenu = fileMenu; menu.addItem(fileItem)
 
     // Edit menu
@@ -3384,7 +3951,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   func togglePanel() {
     if NSApp.isActive && panel?.isVisible == true && panel?.isOnActiveSpace == true {
-      panel?.orderOut(nil)
+      hidePanelWindow()
     } else { showPanel() }
   }
 
@@ -3479,7 +4046,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   @objc func menuRevealInFinder() { model.revealSelection() }
   @objc func menuQuickLook() { model.performSelected(.preview) }
   @objc func menuOpenTerminal() { if let p = model.currentItem?.path { model.openTerminal(p) } }
-  @objc func menuCloseWindow() { panel?.orderOut(nil) }
+  @objc func menuNewTab() {showPanel();model.newTab()}
+  @objc func menuReopenTab() {showPanel();model.newTab(reopen:true)}
+  @objc func menuCloseWindow() {
+    if model.tabs.count>1 {model.closeTab(model.activeTab)} else {hidePanelWindow()}
+  }
   @objc func menuCopyPaths() { model.copySelectionPaths() }
   @objc func menuCopyName() { model.copySelectionNames() }
   @objc func menuCopyDetails() { model.copySelectionDetails() }
@@ -3559,6 +4130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    model.saveTabs()
     model.saveStartupView()
     quickPreview.shutdown()
     model.stopIndexing()
@@ -3584,8 +4156,9 @@ struct RootView: View {
     .tint(SearchPalette.forScheme(scheme).accentText)
     .preferredColorScheme(m.display.colorScheme)
     .onChange(of:m.display.habitRanking) { _ in m.onQueryChange(m.query,force:true) }
-    .cornerRadius(12)
-    .shadow(radius: 20)
+    // The titled window already has rounded corners; rounding the content again draws a second corner under the title bar.
+    .cornerRadius(m.windowMode ? 0 : 12)
+    .shadow(radius: m.windowMode ? 0 : 20)
   }
 }
 

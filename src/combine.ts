@@ -61,6 +61,10 @@ export async function combineIndexes(name:string,sourceNames:string[]=[],replace
     for(const suffix of ['', '-wal','-shm'])fs.rmSync(stage+suffix,{force:true});
     cloneSnapshot(searchIndexPath(sources[0].name),stage);
     db=new Database(stage);db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;');
+    if(sources.length>1){
+      const lastId=db.query('SELECT coalesce(max(id),0) AS id FROM files').get().id;
+      db.query("UPDATE meta SET value=? WHERE key='createdCursor' AND CAST(value AS INTEGER)>?").run(String(lastId),lastId);
+    }
     for(const source of sources.slice(1)) {
       if(performance.now()>deadline)throw new Error('Combination budget reached; source indexes and the previous combined view are preserved');
       db.query('ATTACH DATABASE ? AS incoming').run(searchIndexPath(source.name));

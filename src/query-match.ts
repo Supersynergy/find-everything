@@ -39,6 +39,8 @@ export function queryMatcher(pq:ParsedQuery):(path:string)=>boolean {
     const body=!!bodies?.has(p);
     return (!favorites||favorites.has(p))&&!omitted(p,pq.omit)&&constraints.every(c=>{
       if(body&&unionTextConstraint(c))return true;
+      // Children and same-name rows exist only in the prepared lookup.
+      if(c.special)return false;
       if(c.field==='folder'&&c.literal!==undefined){
         const clean=normalized.replace(/\/$/,''),parent=clean.slice(0,clean.lastIndexOf('/')+1);
         const target=pq.matchCase===true?parent:parent.toLowerCase(),term=pq.matchCase===true?c.literal:c.literal.toLowerCase();

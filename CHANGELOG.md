@@ -1,3 +1,31 @@
+## 0.3.64
+
+- macOS: typing clears the list for the previous query. A bounded preview shows results so far; global order and the exact count arrive separately. If that second request fails, the current preview stays visible with Retry. Large scopes without a usable lookup show Prepare instead of an empty result count.
+- `dc:today`, `dc:7d` and `dc:4h` filter creation dates together with `dm:`, type, size and text. On macOS, run `fe properties --created --index NAME` to collect the dates in resumable batches. Unsupported or missing dates stay unknown. Searching never adds the property to an old lookup.
+- macOS: **+ Filter → Created** offers presets and an editable date window. Save it with other filters and apply it again after relaunch. `(PDFs heute erstellt)` and `(documents modified in the last 2 weeks)` show their translated filters above the results.
+
+<!-- Search preview acceptance: AppKit filter save/reload and uninstall restore exercised on fixtures. Live AX selected Created → Last 4 hours in a fixture window and preserved its search text. No screenshot: Screen Recording was not granted. See docs/benchmarks/2026-12-15-search-preview.md. -->
+
+- macOS: an empty search lists your 20 most recently opened, revealed, previewed or copied files at the top under a small "Recently used" marker; an "All files" marker separates them from the full list below. Below it an "Apps" block lists your 20 most recently used applications. Click a block heading to fold it instantly; the choice is remembered and both blocks start open.
+- macOS: the Apps filter lists installed applications (/Applications, /System/Applications, ~/Applications) once each, most recently used first, and filters them by name. Copies inside projects, archives, hidden backups and other apps no longer appear; a folder that links back to itself is not followed.
+- `dm:today`, `yesterday`, `thisweek`, `thismonth` and `thisyear` now start at local midnight, Monday, the 1st and January 1st, as in Everything. `dm:today` no longer includes yesterday evening; rolling values such as `7d` and `week` are unchanged.
+- macOS: Docs, Images, Audio, Video, Code, Archives, Models, Today and 7 Days without search words show the newest files first, under a foldable "Recently used" block with the matching files you opened last.
+- macOS: right-click a quick filter to move it left or right, hide it, or restore the default bar.
+- macOS: when another job is already preparing an index, the app says so once instead of showing "Index/catalog is busy" on every search.
+- macOS: the window mode no longer draws a second rounded corner below the title bar.
+- macOS: the quick filter bar switches to short labels when the window is narrow instead of cutting chips off; it scrolls only if even those do not fit.
+- Fixed "Index or search failed (9)" on large indexes: `fe prepare --seconds N` now keeps its journal sync inside that budget and reports `syncPending`/`remainingBehind` instead of syncing for minutes until the app stopped it.
+- `fe catch-up --seconds N` bounds a run: folders it could not finish are remembered with their original window and resumed first on the next run (`remainingRoots`). The app's Smart Catch-Up uses 90 s. A busy lookup no longer fails catch-up; the journaled paths are applied later.
+- macOS: a stopped background command now says why ("took longer than 130 s", "stopped by macOS") instead of showing a bare exit code.
+
+- When the fast lookup is rebuilding, large scopes can show a bounded page from the previous lookup, or search entries already prepared in the new one. Both are marked incomplete. `fe prepare --status --index NAME --json` reports the number of searchable paths without starting a build.
+- Home and full-disk scans visit common user folders and projects first. The macOS footer shows how much is searchable and estimates the time still needed once it has measured progress.
+- macOS: a failed search clears the old results. A failed background refresh leaves the current results and selection in place. App bundles are labeled App, not Folder.
+- macOS: use **+ Filter** to add filters, edit or remove their chips, or save the current filters without the search words. Searches support `folder:`, `file:`, `empty:`, `dupe:`, `startwith:`, `endwith:`, and modified-date windows in hours and weeks.
+- macOS: **Uninstall…** previews the app and its matching leftovers. The app and junk go to the Trash; private data goes to a separate archive. **Settings → Uninstalled → Restore** puts saved items back and refuses to replace files.
+
+<!-- Component research: ResearchY local returned no candidates. ghmax found standalone uninstallers, not a reusable library selected for this flow. The filter bar follows voidtools Everything; the uninstaller uses macOS Trash and an app-local manifest. AppCleaner and Pearcleaner are recommendations only. -->
+
 ## 0.3.63
 
 - Document text search scales to large indexes: files whose format cannot be read are skipped from their path alone, without a disk access or cache entry, so preparing Home or Documents no longer touches every one of millions of paths.

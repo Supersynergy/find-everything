@@ -4,6 +4,9 @@ import Darwin
 struct SearchReply: Decodable {
   struct Coverage: Decodable { let matched: Int?;let metadataUnknown:Int? }
   struct FileProperty: Decodable {let path:String;let size:Double?;let mtime:Double?;let dir:Int?}
+  struct Previous:Decodable {let builtAt:String}
+  let previous:Previous?
+  let partial:LookupProgress?
   let paths: [String]
   let warnings: [String]?
   let normalizedQuery: String?
@@ -12,13 +15,21 @@ struct SearchReply: Decodable {
   let snapshotId: String?
   let semantic: Bool?
   let provisional: Bool?
+  let complete:Bool?
+  let lookupUnavailable:String?
+  var exactCount:Bool {complete == true && coverage?.matched != nil && provisional != true && partial == nil && previous == nil && lookupUnavailable == nil}
+  var needsExactFollowUp:Bool {provisional == true && partial == nil && previous == nil && (lookupUnavailable == nil || lookupUnavailable == "catch-up")}
   let properties:[FileProperty]?
 }
 
 enum SearchSocket {
   private static let clientID=UUID().uuidString
-  static let path = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent(".cache/findeverything/run/search.sock").path
+  static let path:String = {
+    #if FE_NATIVE_TESTS
+    if let dir=ProcessInfo.processInfo.environment["FE_DATA_DIR"] {return dir+"/run/search.sock"}
+    #endif
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/findeverything/run/search.sock").path
+  }()
 
   static func search(_ query: String, index: String, offset: Int = 0, limit: Int = 300,generation:Int?=nil,interactive:Bool=false,preview:Bool=false) async throws -> SearchReply {
     var url = URLComponents(); url.path = "/v1/search"

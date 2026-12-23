@@ -23,6 +23,7 @@ test('duplicate removals and internal metadata stay quiet while membership, user
   }
   try {
     fs.writeFileSync(user,'user');
+    const dated=path.join(root,'dated-folder');fs.mkdirSync(dated);
     for(const args of [['index',root,'--name','one','--exhaustive'],['prepare','--index','one']])
       execFileSync(cli,[...prefix,...args],{env,timeout:10000,stdio:'pipe'});
     fs.writeFileSync(internal,'cache');fs.writeFileSync(ignore,'');
@@ -59,6 +60,19 @@ console.log(JSON.stringify({...packet,root,uuid:'fixture',cursor:String(last)}))
     fs.writeFileSync(removed,'returned');fs.unlinkSync(internal);
     await send([{path:removed,flags:256},{path:internal,flags:512}]);
     assert.equal(row(removed).present,1);assert.equal(row(internal).present,0);
+    if(process.platform==='darwin'){
+      for(const args of [['properties','--index','one'],['properties','--created','--index','one']])
+        execFileSync(cli,[...prefix,...args],{env,timeout:10000,stdio:'pipe'});
+      const before=db.query("SELECT revision FROM scopes WHERE name='one'").get().revision;
+      const beforeStats=[user,dated].map(p=>{const s=fs.statSync(p);return [s.size,s.mtimeMs];});
+      const setFile=execFileSync('xcrun',['-f','SetFile'],{encoding:'utf8'}).trim();
+      for(const p of [user,dated])execFileSync(setFile,['-d','01/02/2020 03:04:05',p]);
+      assert.deepEqual([user,dated].map(p=>{const s=fs.statSync(p);return [s.size,s.mtimeMs];}),beforeStats);
+      assert.equal(await send([{path:user,flags:4096},{path:dated,flags:4096}]),before+1);
+      assert.deepEqual(row(dated),{present:1,tree:0});assert.deepEqual(row(user),{present:1,tree:0});
+      const r=await socketRequest(sock,'/v1/search?'+new URLSearchParams({q:'dc:>7d sort:name',index:'one',limit:'50'}));
+      assert.ok(r.paths.includes(user)&&r.paths.includes(dated+'/'));
+    }
   } finally {
     db?.close();
     if(service&&service.exitCode===null&&service.signalCode===null){const done=once(service,'exit');service.kill();await done;}

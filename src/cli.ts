@@ -23,7 +23,7 @@ import {journalStatus,requestJournalMerge} from './journal-status';
 import {compactIndex,compactionStatus,reconcileIndex} from './compaction';
 import {catchUpRecent,extendIndex} from './catch-up';
 import {deindexPaths,deindexScope,listExclusions,removeExclusion} from './deindex';
-import { prepareSearch, indexProperties, searchIndexStatus } from './path-search';
+import { prepareSearch, indexProperties, searchIndexStatus, buildingStatus } from './path-search';
 import {combineIndexes} from './combine';
 import {changeFavorites} from './file-filters';
 import {updateLearning} from './search-learning';
@@ -48,7 +48,7 @@ interface Flags {
   limit: number; json: boolean; nul: boolean; tui: boolean; fresh: boolean; progress: boolean;
   replace: boolean; names: boolean; port: number; interval: number; help: boolean; version: boolean; noExclude: boolean;
   model?:string;python?:string;ocr?:boolean;ocrPages?:number;kinds?:ContentKinds;literal?:boolean;
-  socket?: string; snapshot: boolean; maxFiles: number; seconds: number; kind: string; idleSeconds: number; offset: number; parentBound: boolean; query: string; live?: boolean; liveIndexes: string[]; rows:number;sources:string[];under:string[];
+  socket?: string; snapshot: boolean; maxFiles: number; created?:boolean; seconds: number; secondsGiven?: boolean; kind: string; idleSeconds: number; offset: number; parentBound: boolean; query: string; live?: boolean; liveIndexes: string[]; rows:number;sources:string[];under:string[];status?:boolean;
 }
 function numeric(value: string, name: string, min: number, max: number): number {
   const n = Number(value);
@@ -84,6 +84,7 @@ function parseFlags(argv: string[]): { pos: string[]; flags: Flags } {
         break;
       }
       case "--json": flags.json = true; break;
+      case "--status": flags.status = true; break;
       case "--literal": flags.literal=true;break;
       case '--ocr': flags.ocr=true;break;
       case '--ocr-pages': flags.ocrPages=numeric(value(),a,1,100);if(!Number.isInteger(flags.ocrPages))throw new Error('OCR page limit must be an integer');break;
@@ -96,10 +97,11 @@ function parseFlags(argv: string[]): { pos: string[]; flags: Flags } {
       case "--fresh": flags.fresh = true; break;
       case "--snapshot": flags.snapshot = true; break;
       case "--socket": { const p = value(); flags.socket = p === "auto" ? DEFAULT_SOCKET : path.resolve(p); break; }
+      case "--created": flags.created=true;break;
       case "--max-files": flags.maxFiles = numeric(value(), a, 1, 10000); break;
       case "--rows": flags.rows=numeric(value(),a,1,10000000);if(!Number.isInteger(flags.rows))throw new Error('Rows must be an integer');break;
       case '--sources': flags.sources=value().split(',').filter(Boolean);break;
-      case "--seconds": flags.seconds = numeric(value(), a, 1, 300); break;
+      case "--seconds": flags.seconds = numeric(value(), a, 1, 300); flags.secondsGiven = true; break;
       case "--kind": flags.kind = value(); break;
       case "--idle-seconds": flags.idleSeconds = numeric(value(), a, 1, 3600); break;
       case "--offset": flags.offset = numeric(value(), a, 0, 100000000); break;
@@ -142,6 +144,7 @@ const HELP = `fe — Find Everything ${VERSION}
                                 read-only size/structure tools; no index required
   fe help space|search|remote|server|output|maintenance
                                 focused examples and flags
+  fe properties --created --index NAME   cache file creation dates (macOS)
   fe enrich --index NAME        extract changed media metadata, within a budget
   fe repair-media --index NAME  retry unknown audio once per reader/file version
   fe query-help                 single-line smart fields and examples
@@ -200,7 +203,7 @@ Path indexes store names and paths; fe content index explicitly prepares local d
   fe journal [merge] --index NAME                           inspect counts or request a live merge
   fe retries [import FD-DIAGNOSTICS] --index NAME            inspect or seed directory recovery
   fe reconcile --index NAME                                 explicitly scan configured roots
-  fe catch-up [auto|2d|12h|90m] [--under DIR]... --index NAME  smartly index recently changed files without a full rescan
+  fe catch-up [auto|2d|12h|90m] [--under DIR]... [--seconds N] --index NAME  smartly index recently changed files without a full rescan; --seconds bounds the run and resumes unfinished folders next time
   fe extend DIR... --index NAME                               smartly add/refresh folder(s) inside an existing index
   fe deindex PATH... --index NAME [--no-exclude]              remove path/folder from index & exclude it (files untouched)
   fe deindex list|restore PATH|scope --index NAME             list exclusions, re-include a folder, or drop a scope cache
@@ -263,8 +266,8 @@ async function cmdIndex(pos: string[], flags: Flags, worker = false): Promise<vo
       indexWorkerAbort!.signal.throwIfAborted();
       const prepared = await prepareSearch(selected.scope, 1, 10000);
       if (prepared.ready) break;
-      const partial = prepared as { bytesRead?: number };
-      emit({ phase: 'prepare', files: scanned, bytesRead: partial.bytesRead ?? 0, totalBytes, paused: false });
+      const partial = prepared as { bytesRead?: number; rows?: number };
+      emit({ phase: 'prepare', files: scanned, bytesRead: partial.bytesRead ?? 0, totalBytes, searchable: partial.rows ?? 0, paused: false });
     }
     emit({ phase: 'complete', files: scanned, bytesRead: totalBytes, totalBytes, paused: false });
     return;
@@ -324,6 +327,7 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
   const { pos, flags } = parseFlags(argv);
   if (flags.version) return void console.log(`fe ${VERSION}`);
   const [cmd, ...rest] = pos;
+  if(flags.created&&!flags.help&&(cmd!=='properties'||!flags.scope||flags.paths.length||rest.length))throw new Error('Use fe properties --created --index NAME');
   if (flags.help || cmd === "help"){
     const [topic,subtopic]=cmd==='help'?rest:pos;
     if(flags.json)return void console.log(JSON.stringify(topic?{topic,help:commandHelp(topic,subtopic)}:{topics:helpTopics,help:HELP}));
@@ -380,7 +384,7 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
     case 'explain':{
       const {scope}=selection(flags),query=rest.length?rest.join(' '):flags.query;
       const normalizedQuery=normalizeQuery(flags.literal?'literal:'+JSON.stringify(query):query),parsed=parseQuery(normalizedQuery);
-      console.log(JSON.stringify({query,normalizedQuery,index:scope,matching:{case:parsed.matchCase===undefined?'smart':parsed.matchCase?'sensitive':'insensitive',wholeWord:parsed.wholeWord??false,terms:parsed.fuzzy,constraints:parsed.constraints},visibility:{smart:parsed.smart??false,omitted:parsed.omit??[],favoritesOnly:parsed.favorites!==undefined},snapshot:indexStatus().find(s=>s.name===scope)??null,lookup:searchIndexStatus(scope,false),notes:['Reads saved index metadata; does not scan folders or execute a search.','Explicit size/date filters need known cached properties.','Index warnings remain evidence of incomplete coverage.']}));return;
+      console.log(JSON.stringify({query,normalizedQuery,index:scope,matching:{case:parsed.matchCase===undefined?'smart':parsed.matchCase?'sensitive':'insensitive',wholeWord:parsed.wholeWord??false,terms:parsed.fuzzy,constraints:parsed.constraints},properties:{size:parsed.sizeFilter??null,modified:parsed.dmFilter??null,created:parsed.dcFilter??null},visibility:{smart:parsed.smart??false,omitted:parsed.omit??[],favoritesOnly:parsed.favorites!==undefined},snapshot:indexStatus().find(s=>s.name===scope)??null,lookup:searchIndexStatus(scope,false),notes:['Reads saved index metadata; does not scan folders or execute a search.','Explicit size/date filters need known cached properties.','Index warnings remain evidence of incomplete coverage.']}));return;
     }
     case 'retries':{const {scope}=selection(flags);console.log(JSON.stringify(retryCommand(scope,rest)));return;}
     case 'journal':{if(rest.length>1||(rest.length&&rest[0]!=='merge'))throw new Error('Usage: fe journal [merge] --index NAME');const {scope}=selection(flags);console.log(JSON.stringify(rest.length?requestJournalMerge(scope):journalStatus(scope)));return;}
@@ -394,10 +398,12 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
         if(!m)throw new Error('Usage: fe catch-up [auto|2d|12h|90m] --index NAME');
         windowSeconds=Number(m[1])*({m:60,h:3600,d:86400} as Record<string,number>)[m[2]];
       }
-      const caught=await catchUpRecent(scope,windowSeconds,flags.under);
+      const budget=flags.secondsGiven?flags.seconds*1000:0;
+      const caught=await catchUpRecent(scope,windowSeconds,flags.under,undefined,undefined,budget);
       // Prepared document text follows the same changes: only changed and new documents are re-read, bounded to 20 s.
+      const textSeconds=budget?Math.min(20,Math.floor((budget-caught.elapsedMs)/1000)):20;
       let contents:unknown;
-      if(fs.existsSync(contentPath(scope)))try{contents=await indexContents(scope,500,20,undefined,{refresh:true});}catch(e){contents={error:e instanceof Error?e.message:String(e)};}
+      if(textSeconds>=2&&fs.existsSync(contentPath(scope)))try{contents=await indexContents(scope,500,textSeconds,undefined,{refresh:true});}catch(e){contents={error:e instanceof Error?e.message:String(e)};}
       console.log(JSON.stringify(contents===undefined?caught:{...caught,contents}));return;
     }
     case 'extend':{
@@ -420,8 +426,11 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
     case 'reconcile':{const {scope}=selection(flags);console.log(JSON.stringify(await reconcileIndex(scope)));return;}
     case 'combine': {if(!flags.name)throw new Error('Use fe combine --name everything');console.log(JSON.stringify(await combineIndexes(flags.name,flags.sources,flags.replace,flags.seconds)));return;}
     case 'prepare': case 'properties': {
-      const {scope}=selection(flags);if(!fs.existsSync(indexPathFor(scope)))throw new Error('No existing path snapshot; run fe index explicitly first');
-      const result=cmd==='prepare'?await prepareSearch(scope,flags.seconds,flags.rows):await indexProperties(scope,flags.maxFiles,flags.seconds);
+      const {scope}=selection(flags);
+      // Read-only: how far preparation got, without taking its lock or writing.
+      if(cmd==='prepare'&&flags.status){const lookup=searchIndexStatus(scope,false);console.log(JSON.stringify({index:scope,ready:!!lookup.ready,preparing:buildingStatus(scope)??null}));return;}
+      if(!fs.existsSync(indexPathFor(scope)))throw new Error('No existing path snapshot; run fe index explicitly first');
+      const result=cmd==='prepare'?await prepareSearch(scope,flags.seconds,flags.rows,true):await indexProperties(scope,flags.maxFiles,flags.seconds,flags.created);
       console.log(JSON.stringify(result));return;
     }
     case "repair-media": case "enrich": {
@@ -484,7 +493,7 @@ async function main(argv=process.argv.slice(2),remote=false): Promise<void> {
       if (rest[0] === "remove") { if (!rest[1]) throw new Error("Specify the index to remove"); removeProfile(rest[1]); return; }
       if (rest.length) throw new Error("Usage: fe indexes [remove NAME]");
       const indexes = indexStatus();
-      console.log(flags.json ? JSON.stringify(indexes) : indexes.map(i => flags.names ? i.name : `${i.name.padEnd(16)} ${i.exists ? `${humanBytes(i.bytes)}${i.stale ? " · stale" : ""}` : "not indexed"}  ${i.paths.join(", ")}`).join("\n")); return;
+      console.log(flags.json ? JSON.stringify(indexes.map(i => ({...i, preparing: i.exists ? buildingStatus(i.name) ?? null : null}))) : indexes.map(i => flags.names ? i.name : `${i.name.padEnd(16)} ${i.exists ? `${humanBytes(i.bytes)}${i.stale ? " · stale" : ""}` : "not indexed"}  ${i.paths.join(", ")}`).join("\n")); return;
     }
     case "status": {
       const status = { version: VERSION, tools: { fd: FD, rg: RG, fzf: FZF, open: OPEN_CMD }, indexDir: INDEX_DIR, indexes: indexStatus().map(i=>({...i,search: i.exists?searchIndexStatus(i.name):null})) };

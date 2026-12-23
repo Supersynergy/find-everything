@@ -1,17 +1,19 @@
 import { Database } from 'bun:sqlite';
+import {readCreatedMs} from './creation-time';
 import {createHash} from 'node:crypto';
 import type {RecentCandidates} from './recent-files';
 import * as fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { acquireLock, validateName } from './catalog';
-import { INDEX_DIR, INDEX_FREE_RESERVE_BYTES, indexPathFor, ParsedQuery } from './engine';
+import { INDEX_DIR, INDEX_FREE_RESERVE_BYTES, indexPathFor, ParsedQuery, dmCutoff, matchesSize, compareSearchProperties } from './engine';
 import { baseStamp, deltaFor, livePath, hasMergedChanges, journalChanges, liveRevisionFor, openLiveReadonly } from './delta';
 import {omissionRules,omitted,NOISE_NAMES,NOISE_SUFFIXES} from './file-filters';
 import {contentBucketSql,preferApplications,relevanceOrder,relevanceScore} from './search-ranking';
 import {preparedFileStamp} from './search-cache';
-import {countCacheKey,readExactCounts,writeExactCounts} from './count-cache';
+import {countCacheKey,readExactCounts,writeExactCounts,type ExactCounts} from './count-cache';
 import {nameText,namesOnly,queryMatcher,smartCase,unionTextConstraint,wordMatch} from './query-match';
+import {priorityRoots} from './scan-plan';
 
 export const searchIndexPath = (index:string) => path.join(INDEX_DIR,`search-${validateName(index)}.sqlite`);
 const VERSION='3';
@@ -24,47 +26,165 @@ const FULL="d.path || f.name || CASE WHEN f.slash=1 THEN '/' ELSE '' END";
 const EXT_EXPR="CASE WHEN instr(nameKey,'.')=0 THEN '' ELSE substr(nameKey,length(rtrim(nameKey,replace(nameKey,'.','')))+1) END";
 const FILE_EXT_EXPR="CASE WHEN instr(f.nameKey,'.')=0 THEN '' ELSE substr(f.nameKey,length(rtrim(f.nameKey,replace(f.nameKey,'.','')))+1) END";
 type RowSet={table:string;count:number};
-const connections=new Map<string,{db:Database;stamp:string;inode:number;revision:string;observedRevision:string;propertiesRevision:string;fileStamp:string;directoryCounts:Map<string,number>;counts:Map<string,{total:number;known:number;matched:number;properties?:boolean}>;sets:Map<string,RowSet|null>;seeds:Map<string,boolean>;apps:{id:number;nameKey:string}[]|undefined;sequence:number;directories:number;rows:number}>();
+const connections=new Map<string,{db:Database;stamp:string;inode:number;revision:string;observedRevision:string;propertiesRevision:string;fileStamp:string;directoryCounts:Map<string,number>;counts:Map<string,ExactCounts>;sets:Map<string,RowSet|null>;seeds:Map<string,boolean>;apps:{id:number;nameKey:string}[]|undefined;sequence:number;directories:number;rows:number}>();
 let propertyConnection:{index:string;stamp:string;db:Database}|undefined;
 const getMeta=(db:Database,key:string)=>db.query('SELECT value FROM meta WHERE key=?').get(key)?.value;
 const directChanges=(db:Database):number=>db.query('SELECT changes() AS n').get().n;
 const setMeta=(db:Database,key:string,value:string|number)=>db.query('INSERT OR REPLACE INTO meta VALUES (?,?)').run(key,String(value));
-function tune(db:Database) {db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY; PRAGMA threads=1;');}
+const readerWait=(preview:boolean)=>preview?40:1000;
+function tune(db:Database,preview=false) {db.exec(`PRAGMA busy_timeout=${readerWait(preview)}; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY; PRAGMA threads=1;`);}
 // Readers keep the whole accelerator reachable through one mapping instead of
 // copying every trigram page through read(2); the page cache grows to 64 MiB so
 // repeated keystrokes stop re-reading the same B-tree and FTS pages.
-function tuneReader(db:Database) {db.function('fe_word',{deterministic:true},(s:string,t:string,c:number)=>Number(wordMatch(s,t,!!c)));db.function('fe_nfc',{deterministic:true},(s:string)=>s.normalize('NFC'));db.exec('PRAGMA busy_timeout=1000; PRAGMA cache_size=-32768; PRAGMA temp_store=MEMORY; PRAGMA threads=2;');}
+function tuneReader(db:Database,preview=false) {db.function('fe_word',{deterministic:true},(s:string,t:string,c:number)=>Number(wordMatch(s,t,!!c)));db.function('fe_nfc',{deterministic:true},(s:string)=>s.normalize('NFC'));db.exec(`PRAGMA busy_timeout=${readerWait(preview)}; PRAGMA cache_size=-32768; PRAGMA temp_store=MEMORY; PRAGMA threads=2;`);}
 function closeCached(index:string) {const c=connections.get(index);if(c){c.db.close();connections.delete(index);}}
 function closeProperties(index:string){if(propertyConnection?.index===index){propertyConnection.db.close();propertyConnection=undefined;}}
-function openProperties(index:string):Database|undefined {
+function openProperties(index:string,preview=false):Database|undefined {
   const file=searchIndexPath(index);if(!fs.existsSync(file))return;
   const stat=fs.statSync(file),source=baseStamp(index),stamp=`${stat.mtimeMs}:${stat.size}:${source}`;
-  if(propertyConnection?.index===index&&propertyConnection.stamp===stamp)return propertyConnection.db;
+  if(propertyConnection?.index===index&&propertyConnection.stamp===stamp){propertyConnection.db.exec(`PRAGMA busy_timeout=${preview?40:1000}`);return propertyConnection.db;}
   if(propertyConnection)closeProperties(propertyConnection.index);
   const db=new Database(file,{readonly:true});
   try {
-    tune(db);db.exec('PRAGMA cache_size=-1024');
+    tune(db,preview);db.exec('PRAGMA cache_size=-1024');
     if(!['2',VERSION].includes(getMeta(db,'version'))||getMeta(db,'source')!==source||getMeta(db,'ready')!=='1'){db.close();return;}
     propertyConnection={index,stamp,db};return db;
   }catch(e){db.close();throw e;}
 }
 const damagedCache=(e:any)=>['SQLITE_CORRUPT','SQLITE_NOTADB'].includes(e.code)||/not a database|database disk image is malformed|no such table: (meta|files|directories)/i.test(String(e.message));
 function splitPath(p:string) {const clean=p.replace(/\/$/,'')||'/';return {parent:path.dirname(clean).replace(/\/$/,'')+'/',name:path.basename(clean),slash:p.endsWith('/')&&p!=='/'?1:0};}
-function openReady(index:string,normalized=false):Database|undefined {
+function openReady(index:string,normalized=false,preview=false):Database|undefined {
   const file=searchIndexPath(index);if(!fs.existsSync(file))return;
   // Keep TEMP sets and SQLite pages across in-place metadata updates. An atomic
   // replacement has a new inode; logical revisions are checked inside each read.
   const s=fs.statSync(file),stamp=`${s.dev}:${s.ino}:${s.birthtimeMs}:${baseStamp(index)}`;
-  const previous=connections.get(index);if(previous?.stamp===stamp&&(!normalized||getMeta(previous.db,'version')===VERSION)){connections.delete(index);connections.set(index,previous);return previous.db;}
+  const previous=connections.get(index);if(previous?.stamp===stamp&&(!normalized||getMeta(previous.db,'version')===VERSION)){closeCached(previousKey(index));connections.delete(index);connections.set(index,previous);previous.db.exec(`PRAGMA busy_timeout=${preview?40:1000}`);return previous.db;}
   closeCached(index);
   const db=new Database(file,{readonly:true});
   try {
-    tuneReader(db);
+    tuneReader(db,preview);
     if(!(normalized?[VERSION]:['2',VERSION]).includes(getMeta(db,'version'))||getMeta(db,'source')!==baseStamp(index)||getMeta(db,'ready')!=='1'){db.close();return;}
-    while(connections.size>=3)closeCached(connections.keys().next().value!);
-    const stored=getMeta(db,'indexedRows'),valid=getMeta(db,'rowCountVersion')==='1'&&/^\d+$/.test(stored??'')&&Number.isSafeInteger(Number(stored));
-    const context={db,stamp,inode:s.ino,revision:'',observedRevision:'',propertiesRevision:'',fileStamp:'',directoryCounts:new Map<string,number>(),counts:new Map<string,{total:number;known:number;matched:number;properties?:boolean}>(),sets:new Map<string,RowSet|null>(),seeds:new Map<string,boolean>(),apps:undefined as {id:number;nameKey:string}[]|undefined,sequence:0,directories:-1,rows:valid?Number(stored):db.query('SELECT count(*) AS n FROM files').get().n};
-    connections.set(index,context);return db;
+    closeCached(previousKey(index));
+    remember(index,db,stamp,s.ino);return db;
+  } catch(e){db.close();throw e;}
+}
+function remember(key:string,db:Database,stamp:string,inode:number){
+  while(connections.size>=3)closeCached(connections.keys().next().value!);
+  const stored=getMeta(db,'indexedRows'),valid=getMeta(db,'rowCountVersion')==='1'&&/^\d+$/.test(stored??'')&&Number.isSafeInteger(Number(stored));
+  const context={db,stamp,inode,revision:'',observedRevision:'',propertiesRevision:'',fileStamp:'',directoryCounts:new Map<string,number>(),counts:new Map<string,ExactCounts>(),sets:new Map<string,RowSet|null>(),seeds:new Map<string,boolean>(),apps:undefined as {id:number;nameKey:string}[]|undefined,sequence:0,directories:-1,rows:valid?Number(stored):db.query('SELECT count(*) AS n FROM files').get().n};
+  connections.set(key,context);
+}
+/** Read-only progress of a lookup being prepared: rows searchable so far, bytes
+ * of the path snapshot read, and whether its preparing process is still alive. */
+export function buildingStatus(index:string) {
+  const file=searchIndexPath(index),stage=file+'.building';if(!fs.existsSync(stage))return;
+  let db:Database|undefined;
+  try {
+    db=openStage(stage);
+    const source=getMeta(db,'source'),rows=Number(getMeta(db,'rows')??0),bytesRead=Number(getMeta(db,'offset')??0);
+    let totalBytes=0;try{totalBytes=fs.statSync(indexPathFor(index)).size;}catch{}
+    let active=false;
+    try{const owner=Number(fs.readFileSync(file+'.lock','utf8'));if(Number.isInteger(owner)&&owner>0){process.kill(owner,0);active=true;}}catch(e){if(e.code==='EPERM')active=true;}
+    return {index,rows,bytesRead,totalBytes,current:source===baseStamp(index),active,updatedAt:new Date(fs.statSync(stage).mtimeMs).toISOString()};
+  } catch(e) {
+    if(!/ENOENT|BUSY|CANTOPEN|locked|no such table: meta|unable to open/i.test(String(e.code)+':'+String(e.message)))throw e;
+  } finally {db?.close();}
+}
+// Never keep the stage open: its builder must switch it out of WAL mode to finish.
+function openStage(stage:string,preview=false):Database {
+  let db:Database|undefined;
+  try {db=new Database(stage,{readonly:true});tuneReader(db,preview);db.query('SELECT 1 FROM sqlite_master LIMIT 1').get();return db;}
+  catch(e:any){
+    try{db?.close();}catch{}
+    if(!/CANTOPEN|unable to open database file/i.test(`${e?.code??''} ${e?.message??''}`))throw e;
+    const fallback=new Database(stage,{create:false});
+    try{tuneReader(fallback,preview);fallback.exec('PRAGMA query_only=ON');fallback.query('SELECT 1 FROM sqlite_master LIMIT 1').get();return fallback;}
+    catch(error){fallback.close();throw error;}
+  }
+}
+export function canSearchBuilding(pq:ParsedQuery){
+  return !pq.sizeFilter&&!pq.dmFilter&&!pq.dcFilter&&!['big','small','new','old'].includes(pq.sort||'')&&!pq.contentCandidates?.length&&!pq.constraints.some(c=>c.special)&&(pq.fuzzy.length>0||pq.constraints.length>0);
+}
+const BUILDING_BUDGET_MS=300,BUILDING_CANDIDATES=5000;
+/** Partial answer from the lookup still being prepared. Its rows follow the snapshot
+ * file, which lists priority folders first. Candidates come from the trigram index
+ * of the longest search word (or a bounded row-order scan) and are all verified by
+ * the regular matcher, so there are no false hits, only missing ones. */
+export function searchBuilding(index:string,pq:ParsedQuery,limit:number,offset:number,preview=false) {
+  const stage=searchIndexPath(index)+'.building';if(!fs.existsSync(stage)||!canSearchBuilding(pq))return;
+  const source=baseStamp(index),db=openStage(stage,preview);
+  try {
+    db.exec('BEGIN');
+    if(getMeta(db,'source')!==source||getMeta(db,'version')!==VERSION)return;
+    const rows=Number(getMeta(db,'rows')??0),bytesRead=Number(getMeta(db,'offset')??0);if(!rows)return;
+    const {paths,matched}=lookupCandidates(db,pq,limit,offset,false);
+    return {paths,offset,nextOffset:offset+paths.length<matched?offset+paths.length:null,
+      snapshotId:`${source}:0:0:pending:building:${rows}`,snapshot:true,complete:false,
+      coverage:{indexed:rows,matched,metadataUnknown:null},engine:'sqlite-building',partial:{rows,bytesRead,totalBytes:fs.statSync(indexPathFor(index)).size},
+      warnings:[`Partial results: ${rows.toLocaleString('en-US')} paths are searchable so far; the lookup is still being prepared.`,'Configured exclusions and file permissions apply.']};
+  } finally {if(db.inTransaction)db.exec('ROLLBACK');db.close();}
+}
+type LookupCandidate={id:number;path:string;size:number|null;mtime:number|null;dir:number|null};
+function lookupCandidates(db:Database,pq:ParsedQuery,limit:number,offset:number,previous:boolean){
+  const started=performance.now(),matches=matcher(pq),seen=new Set<number>();
+  const properties=new Map<string,LookupCandidate>();
+  const date=pq.dmFilter?dmCutoff(pq.dmFilter,Math.floor(Date.now()/60000)*60000):undefined;
+  const propertyOrder=['new','old','big','small','type','type-desc'].includes(pq.sort||'');
+  const ranked=!pq.sort||pq.sort==='relevance',roots=priorityRoots();
+  const priority=(p:string)=>{
+    const i=roots.findIndex(root=>p===root||p.startsWith(root+'/'));
+    return i===roots.length-2&&p.startsWith(roots.at(-1)!+'/')?roots.length-1:i<0?roots.length:i;
+  };
+  const heap=new PageHeap(offset+limit,pq.sort||'name',ranked?pq:undefined,ranked&&!previous?priority:undefined);
+  let matched=0,checked=0;
+  const take=(r:LookupCandidate)=>{
+    if(seen.has(r.id))return;seen.add(r.id);checked++;
+    if(!matches(r.path)||(pq.sizeFilter&&!matchesSize(r.size,pq.sizeFilter))||date!==undefined&&(r.mtime===null||(pq.dmFilter?.older?r.mtime>date:r.mtime<date)))return;
+    matched++;properties.set(r.path,r);if(!propertyOrder)heap.add(r.path);
+  };
+  const fields=`f.id,${FULL} AS path,f.size,f.mtime,f.dir`;
+  const texts=[...termGroups(pq).filter(g=>g.length===1).map(g=>g[0]),...pq.constraints.filter(c=>!c.negate&&c.literal!==undefined&&c.field!=='folder').map(c=>c.literal!)];
+  const term=texts.flatMap(t=>t.normalize('NFC').toLowerCase().split('/')).filter(t=>[...t].length>=3).sort((a,b)=>b.length-a.length)[0];
+  if(term){
+    const quoted='"'+term.replace(/"/g,'""')+'"';
+    for(const r of db.query(`SELECT ${fields} FROM (SELECT rowid FROM names_fts WHERE names_fts MATCH ? LIMIT ?) m JOIN files f ON f.id=m.rowid JOIN directories d ON d.id=f.parent`).iterate(quoted,BUILDING_CANDIDATES) as Iterable<LookupCandidate>){
+      take(r);if(checked%256===0&&performance.now()-started>BUILDING_BUDGET_MS)break;
+    }
+    if(!(namesOnly(pq)&&texts.every(t=>nameText(pq,t)))&&checked<BUILDING_CANDIDATES&&performance.now()-started<BUILDING_BUDGET_MS)
+      for(const r of db.query(`SELECT ${fields} FROM (SELECT rowid FROM directories_fts WHERE directories_fts MATCH ? LIMIT 256) m CROSS JOIN files f ON f.parent=m.rowid JOIN directories d ON d.id=f.parent LIMIT ?`).iterate(quoted,BUILDING_CANDIDATES-checked) as Iterable<LookupCandidate>){
+        take(r);if(checked%256===0&&performance.now()-started>BUILDING_BUDGET_MS)break;
+      }
+  } else {
+    // Short words or extensions only: scan rows in their (priority) order within the budget.
+    const suffixes=pq.constraints.flatMap(c=>!c.negate&&c.suffixes?c.suffixes.map(s=>'*'+s.toLowerCase()):[]);
+    const short=texts.map(t=>t.normalize('NFC').toLowerCase())[0];
+    const condition=short?'instr(d.pathKey||f.nameKey,?)>0':suffixes.length?'('+suffixes.map(()=>'f.nameKey GLOB ?').join(' OR ')+')':'1';
+    const conditionArgs=short?[short]:suffixes.length?suffixes:[];
+    const window=db.query(`SELECT ${fields} FROM files f JOIN directories d ON d.id=f.parent WHERE f.id>? AND f.id<=? AND ${condition} ORDER BY f.id`);
+    const last=Number(db.query('SELECT max(id) AS n FROM files').get().n??0);
+    scan: for(let low=0;low<last&&performance.now()-started<BUILDING_BUDGET_MS;low+=4096)
+      for(const r of window.iterate(low,low+4096,...conditionArgs) as Iterable<LookupCandidate>){
+        take(r);if(checked>=BUILDING_CANDIDATES||performance.now()-started>=BUILDING_BUDGET_MS)break scan;
+      }
+  }
+  const paths=propertyOrder?[...properties.values()].sort((a,b)=>compareSearchProperties(a,b,pq.sort!)).slice(offset,offset+limit).map(r=>r.path):heap.page(offset);
+  return {paths,matched,properties:paths.map(p=>properties.get(p)!)};
+}
+// A finished lookup of an older path snapshot of the same scope. Kept under its
+// own key so readiness checks of the current snapshot never see it as current.
+const previousKey=(index:string)=>index+'#previous';
+// Below this snapshot size the complete streaming answer is fast enough; above it, fall back to lookups.
+export const LOOKUP_FALLBACK_MIN_BYTES=Number(process.env.FE_LOOKUP_FALLBACK_MIN_BYTES)>=0&&process.env.FE_LOOKUP_FALLBACK_MIN_BYTES?Number(process.env.FE_LOOKUP_FALLBACK_MIN_BYTES):256*1024**2;
+function openPrevious(index:string,preview=false):Database|undefined {
+  const file=searchIndexPath(index);if(!fs.existsSync(file))return;
+  const key=previousKey(index),s=fs.statSync(file),stamp=`${s.dev}:${s.ino}:${s.birthtimeMs}`;
+  const cached=connections.get(key);if(cached?.stamp===stamp){connections.delete(key);connections.set(key,cached);cached.db.exec(`PRAGMA busy_timeout=${preview?40:1000}`);return cached.db;}
+  closeCached(key);
+  const db=new Database(file,{readonly:true});
+  try {
+    tuneReader(db,preview);
+    if(getMeta(db,'version')!==VERSION||getMeta(db,'ready')!=='1'){db.close();return;}
+    remember(key,db,stamp,s.ino);return db;
   } catch(e){db.close();throw e;}
 }
 function schema(db:Database,source:string) {
@@ -115,10 +235,16 @@ function reuseMediaProperties(index:string,db:Database) {
   }finally{media.close();}
 }
 
-export async function prepareSearch(index:string,seconds=60,maxRows=10000000) {
+/** boundedSync keeps the journal sync inside `seconds` (explicit prepare commands); other callers sync fully. */
+export async function prepareSearch(index:string,seconds=60,maxRows=10000000,boundedSync=false) {
+  const started=performance.now();
   const result=await prepareSnapshot(index,seconds,maxRows);
-  if(result.ready){syncSearch(index);return {...result,...searchIndexStatus(index)};}
-  return result;
+  if(!result.ready)return result;
+  // A large live backlog takes minutes; stay within the caller's budget and leave the rest to the next sync.
+  let pending:PendingSearch|undefined;
+  try{pending=syncSearch(index,false,boundedSync?Math.max(1000,seconds*1000-(performance.now()-started)):0);}
+  catch(e){if(!String((e as Error).message).includes('another process holds'))throw e;pending={source:'',applied:0,target:0};}
+  return {...result,...searchIndexStatus(index),...(pending?{syncPending:true,remainingBehind:Math.max(0,pending.target-pending.applied)}:{})};
 }
 
 async function prepareSnapshot(index:string,seconds:number,maxRows:number) {
@@ -183,18 +309,18 @@ export function searchIndexStatus(index:string,countProperties=true) {
     bytes:fs.statSync(searchIndexPath(index)).size,liveRevision:Number(getMeta(db,'liveRevision')),propertiesRevision:Number(getMeta(db,'propertiesRevision'))};
 }
 
-export function cachedFileProperties(index:string,p:string) {
+export function cachedFileProperties(index:string,p:string,includeCreated=false) {
   const db=openProperties(index);if(!db)return;
-  const s=splitPath(p);
-  return db.query('SELECT size,mtime,dir FROM files WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?').get(s.parent,s.name);
+  const s=splitPath(p),created=includeCreated&&getMeta(db,'createdCursor')!==undefined?',createdMs':'';
+  return db.query(`SELECT size,mtime,dir${created} FROM files WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?`).get(s.parent,s.name);
 }
 
 /** Read a coherent prepared snapshot identity without loading any path rows. */
-export function preparedRevision(index:string):{source:string;live:number;properties:string}|undefined {
+export function preparedRevision(index:string,preview=false):{source:string;live:number;properties:string}|undefined {
   let db:Database|undefined;
   try {
     if(fs.existsSync(searchIndexPath(index)+'-journal'))return;
-    db=openProperties(index);if(!db)return;
+    db=openProperties(index,preview);if(!db)return;
     db.exec('BEGIN');
     return {source:getMeta(db,'source'),live:Number(getMeta(db,'liveRevision')),properties:getMeta(db,'propertiesRevision')};
   } catch(e) {
@@ -251,34 +377,37 @@ function syncSlice(live:Database,index:string,after:number,partialRevision:numbe
 /** budgetMs>0 bounds the wall time spent applying journal slices. Slice size adapts to the
  * measured cost per row, so one transaction never overshoots the budget by much and a
  * huge backlog is drained over many calls instead of blocking a single caller. */
-export function syncSearch(index:string,interactive=false,budgetMs=0):PendingSearch|undefined {
+export function syncSearch(index:string,interactive=false,budgetMs=0,preview=false):PendingSearch|undefined {
   const startedAt=performance.now();let sliceRows=interactive?SYNC_ROWS:2048,rowCost=0;
   const file=searchIndexPath(index);
   // A canceled disposable reader may leave a hot rollback journal. Recover in
   // a writable connection before opening the normal read-only snapshot handle.
   if(fs.existsSync(file)&&fs.existsSync(file+'-journal')){
+    if(preview)return;
     closeCached(index);closeProperties(index);
     const recovery=new Database(file);
     try{tune(recovery);recovery.query('SELECT value FROM meta WHERE key=?').get('source');}finally{recovery.close();}
   }
-  const current=openProperties(index);if(!current||!fs.existsSync(livePath()))return;
+  if(preview&&!fs.existsSync(livePath()))return;
+  const current=openProperties(index,preview);if(!current||!fs.existsSync(livePath()))return;
   const source=baseStamp(index),after=Number(getMeta(current,'liveRevision'));
-  const live=openLiveReadonly();
+  const live=openLiveReadonly(preview?40:1000);
   let release:(()=>void)|undefined,db:Database|undefined;
   try {
-    live.exec('PRAGMA busy_timeout=1000; BEGIN');
+    live.exec('BEGIN');
     const state=live.query('SELECT revision FROM scopes WHERE name=? AND stamp=?').get(index,source);
     if(!state||state.revision===after)return;
     const revision=state.revision;
     try{release=acquireLock(file+'.lock');}
     catch(error){if(interactive&&String(error.message).includes('another process holds'))return {source,applied:after,target:revision};throw error;}
-    closeProperties(index);db=new Database(file);tune(db);
+    closeProperties(index);db=new Database(file);tune(db,preview);
     if(getMeta(db,'source')!==source)return;
     let committed=Number(getMeta(db,'liveRevision'));if(committed>=revision)return;
     const bounded=hasMergedChanges(live);
     let rowCount=getMeta(db,'rowCountVersion')==='1'?Number(getMeta(db,'indexedRows')):db.query('SELECT count(*) AS n FROM files').get().n;
     const add=inserter(db),remove=db.query('DELETE FROM files WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?');
     const metadata=db.query('UPDATE files SET size=?,mtime=?,dir=?,slash=CASE WHEN ?=0 THEN 0 ELSE slash END WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?');
+    const saveCreated=creationUpdater(db);
     const previousSlash=db.query('SELECT slash FROM files WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?');
     // Pin the observed target in this WAL read transaction. Exact/final queries
     // finish this generation in durable chunks even while new revisions arrive.
@@ -292,7 +421,7 @@ export function syncSearch(index:string,interactive=false,budgetMs=0):PendingSea
           if(c.tree){const prefix=c.path.replace(/\/$/,'')+'/';db.query('DELETE FROM files WHERE parent IN (SELECT id FROM directories WHERE path>=? AND path<?)').run(prefix,prefix.slice(0,-1)+'0');const removed=directChanges(db);rowCount-=removed;namesChanged=namesChanged||removed>0;}
           if(c.present===null)continue;
           if(!c.present){remove.run(s.parent,s.name);const removed=directChanges(db);rowCount-=removed;namesChanged=namesChanged||removed>0;}
-          else {const added=add(c.path);rowCount+=added;namesChanged=namesChanged||added>0;try{const stat=fs.statSync(c.path),directory=Number(stat.isDirectory());if(!directory&&!added&&previousSlash.get(s.parent,s.name)?.slash)namesChanged=true;metadata.run(stat.size,stat.mtimeMs,directory,directory,s.parent,s.name);}catch(e){if(!['ENOENT','ENOTDIR','EACCES','EPERM','ELOOP','ENAMETOOLONG'].includes(e.code))throw e;}}
+          else {const added=add(c.path);rowCount+=added;namesChanged=namesChanged||added>0;saveCreated?.run(readCreatedMs(c.path),s.parent,s.name);try{const stat=fs.statSync(c.path),directory=Number(stat.isDirectory());if(!directory&&!added&&previousSlash.get(s.parent,s.name)?.slash)namesChanged=true;metadata.run(stat.size,stat.mtimeMs,directory,directory,s.parent,s.name);}catch(e){if(!['ENOENT','ENOTDIR','EACCES','EPERM','ELOOP','ENAMETOOLONG'].includes(e.code))throw e;}}
         }
         setMeta(db,'namesRevision',Number(getMeta(db,'namesRevision')??committed)+(namesChanged?1:0));
         setMeta(db,'liveRevision',slice?.applied??revision);
@@ -347,7 +476,61 @@ export function recentJournalPaths(index:string):{present:string[];removed:strin
   }finally{db.close();}
 }
 
-export async function indexProperties(index:string,maxFiles=10000,seconds=60) {
+export function creationUpdater(db:Database) {
+  if(getMeta(db,'createdCursor')===undefined)return;
+  return db.query('UPDATE files SET createdMs=? WHERE parent=(SELECT id FROM directories WHERE path=?) AND name=?');
+}
+
+async function indexCreation(index:string,maxFiles:number,seconds:number) {
+  if(process.platform!=='darwin')throw new Error('Native creation-date collection is only available on macOS');
+  if(!Number.isSafeInteger(maxFiles)||maxFiles<1||maxFiles>10000||!Number.isFinite(seconds)||seconds<=0||seconds>300)throw new Error('Invalid creation-date budget');
+  const start=performance.now(),source=baseStamp(index),ready=openReady(index);
+  if(!ready)throw new Error(`Prepare the current lookup first: fe prepare --index ${index}`);
+  const cursor=(db:Database)=>Number(getMeta(db,'createdCursor')??0);
+  const more=(db:Database)=>!!db.query('SELECT 1 FROM files WHERE id>? LIMIT 1').get(cursor(db));
+  const summary=(inspected:number,unknown:number,pending:boolean)=>({index,created:true,inspected,unknown,pending,elapsedMs:Math.round(performance.now()-start)});
+  if(getMeta(ready,'createdCursor')!==undefined&&!more(ready))return summary(0,0,false);
+  const disk=fs.statfsSync(INDEX_DIR);
+  searchByteBudget(disk.bavail*disk.bsize,fs.statSync(searchIndexPath(index)).size);
+  const file=searchIndexPath(index),release=acquireLock(file+'.lock');
+  let db:Database|undefined,inspected=0,unknown=0,processed=0;
+  try {
+    closeProperties(index);db=new Database(file,{create:false});tune(db);
+    const current=()=>{if(baseStamp(index)!==source||getMeta(db!,'source')!==source)throw new Error('Path snapshot changed during creation-date preparation; retry with the current lookup');};
+    current();
+    if(getMeta(db,'createdCursor')===undefined)db.transaction(()=>{
+      // NULL means not checked; zero means no usable creation date was returned.
+      db!.exec('ALTER TABLE files ADD COLUMN createdMs REAL');
+      setMeta(db!,'createdCursor',0);setMeta(db!,'propertiesRevision',Number(getMeta(db!,'propertiesRevision'))+1);
+    })();
+    const read=db.query(`SELECT f.id,${FULL} AS path,f.createdMs FROM files f JOIN directories d ON d.id=f.parent WHERE f.id>? ORDER BY f.id LIMIT ?`);
+    const update=db.query('UPDATE files SET createdMs=? WHERE id=? AND createdMs IS NULL');
+    const commit=db.transaction((batch:{id:number;value:number}[],last:number)=>{
+      current();for(const row of batch)update.run(row.value,row.id);
+      setMeta(db!,'createdCursor',last);
+      if(batch.length)setMeta(db!,'propertiesRevision',Number(getMeta(db!,'propertiesRevision'))+1);
+    });
+    while(processed<maxFiles&&performance.now()-start<seconds*1000){
+      const next=read.all(cursor(db),Math.min(maxFiles-processed,128)),batch:{id:number;value:number}[]=[];
+      let last:number|undefined;
+      for(const row of next){
+        if(performance.now()-start>=seconds*1000)break;
+        if(row.createdMs===null){
+          const value=readCreatedMs(row.path);batch.push({id:row.id,value});inspected++;if(!value)unknown++;
+        }
+        last=row.id;processed++;
+      }
+      if(last===undefined)break;
+      commit(batch,last);
+      if(next.length<128)break;
+      await new Promise<void>(resolve=>setImmediate(resolve));
+    }
+    return summary(inspected,unknown,more(db));
+  } finally {try{db?.close();}finally{release();}}
+}
+
+export async function indexProperties(index:string,maxFiles=10000,seconds=60,created=false) {
+  if(created)return indexCreation(index,maxFiles,seconds);
   if(!openReady(index)){const result=await prepareSearch(index,seconds);if(!result.ready)return {...result,propertiesPending:true};}
   syncSearch(index);
   const file=searchIndexPath(index),release=acquireLock(file+'.lock');const db=new Database(file);tune(db);
@@ -399,12 +582,50 @@ function cachedSet(index:string,sql:string,args:any[],active:Set<string>):RowSet
   }catch(e){c.db.exec('DROP TABLE IF EXISTS temp.'+table);throw e;}
 }
 
+// A literal directory prefix already identifies a contiguous index range.
+function scopedFolder(pq:ParsedQuery) {
+  return pq.constraints.find(c=>c.field==='folder'&&c.prefix&&!c.negate&&c.literal&&c.literal!=='/');
+}
+export function localPropertyQuery(pq:ParsedQuery) {
+  return !!scopedFolder(pq)&&!pq.dcFilter&&!!(pq.sizeFilter||pq.dmFilter||['big','small','new','old'].includes(pq.sort||''));
+}
+
+// Complete the whole small candidate set before filtering, ordering or paging.
+// Only metadata is read. No index writes, directory walks or final symlink traversal.
+function scopedProperties(db:Database,from:string,args:any[],size:boolean,date:boolean) {
+  const max=1024;
+  const rows=db.query('SELECT f.id,'+FULL+' AS path,f.size,f.mtime,f.dir'+from+' LIMIT ?')
+    .all(...args,max+1) as {id:number;path:string;size:number|null;mtime:number|null;dir:number|null}[];
+  if(rows.length>max)return;
+  let changed=false;
+  for(const row of rows){
+    if((!size||row.size!=null)&&(!date||row.mtime!=null))continue;
+    if(!row.path.startsWith('/')||/^\/(?:Volumes|Network|net|home|automount|dev|proc|sys)\//i.test(row.path)||
+       /\/Library\/(?:CloudStorage|Mobile Documents)\//i.test(row.path))continue;
+    try{
+      const stat=fs.lstatSync(row.path.replace(/\/$/,''));
+      if(!stat.isFile()&&!stat.isDirectory())continue;
+      row.size=stat.size;row.mtime=stat.mtimeMs;row.dir=Number(stat.isDirectory());changed=true;
+    } catch { /* Missing properties remain unknown and are reported in coverage. */ }
+  }
+  if(!changed)return;
+  const data=JSON.stringify(rows.map(r=>[r.id,r.size,r.mtime,r.dir]));
+  return {data,count:rows.length,digest:':local:'+createHash('sha256').update(data).digest('hex').slice(0,20)};
+}
+
 function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
   const args:any[]=[],parts:string[]=[],active=new Set<string>();
   let omittedSet:RowSet|undefined,baseTotal:number|undefined,baseCounter:(()=>number)|undefined;
   const context=connections.get(index)!;
   const legacy=getMeta(db,'version')==='2';
+  const folder=scopedFolder(pq);
+  const prefix=folder?.literal?.toLowerCase();
+  // A home or volume root can span millions of folders: keep the general
+  // planner, including selective filename seeds, for wide ranges.
+  const localRange=!!prefix&&!(legacy&&/[^\x00-\x7f]/.test(prefix))&&getMeta(db,'ordered')==='1'&&
+    !db.query('SELECT 1 FROM directories WHERE pathKey>=? AND pathKey<? LIMIT 1 OFFSET 16384').get(prefix,prefix.slice(0,-1)+'0');
   const seed=(table:'names_fts'|'directories_fts',quoted:string)=>{
+    if(localRange)return false;
     const key=table+quoted;let use=context.seeds.get(key);
     const cap=Math.min(100000,Math.max(10000,Math.floor(context.rows/100)));
     if(use===undefined){use=db.query(`SELECT count(*) AS n FROM (SELECT rowid FROM ${table} WHERE ${table} MATCH ? LIMIT ?)`).get(quoted,cap+1).n<=cap;if(context.seeds.size>=256)context.seeds.delete(context.seeds.keys().next().value!);context.seeds.set(key,use!);}
@@ -440,7 +661,7 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
       args.push(exact?text:folded);
       return (useFts?'f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) AND ':'')+`instr(${name},?)>0`;
     }
-    if(preview){
+    if(preview||localRange){
       const term=folded.split('/').filter(s=>[...s].length>=3).sort((a,b)=>b.length-a.length)[0];
       let pre='';
       if(term&&!legacyUnicode){const quoted='"'+term.replace(/"/g,'""')+'"';if(seed('names_fts',quoted)&&seed('directories_fts',quoted)){args.push(quoted,quoted);pre='(f.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?) OR f.parent IN (SELECT rowid FROM directories_fts WHERE directories_fts MATCH ?)) AND ';}}
@@ -510,7 +731,12 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
       let test:string;
       if(c.field==='folder'){
         const exact=pq.matchCase===true,value=exact?c.literal:c.literal.toLowerCase();
-        if(c.prefix&&!exact&&!(legacy&&/[^\x00-\x7f]/.test(value))){args.push(value,value.slice(0,-1)+'0');test='f.parent IN (SELECT id FROM directories WHERE pathKey>=? AND pathKey<?)';}
+        if(c===folder&&localRange&&exact){
+          const folded=value.toLowerCase();
+          args.push(folded,folded.slice(0,-1)+'0',value);
+          test='f.parent IN (SELECT id FROM directories WHERE pathKey>=? AND pathKey<? AND instr(fe_nfc(path),?)=1)';
+        }
+        else if(c.prefix&&!exact&&!(legacy&&/[^\x00-\x7f]/.test(value))){args.push(value,value.slice(0,-1)+'0');test='f.parent IN (SELECT id FROM directories WHERE pathKey>=? AND pathKey<?)';}
         else {args.push(value);test=`f.parent IN (SELECT id FROM directories WHERE instr(${exact?'fe_nfc(path)':legacy? 'fe_nfc(pathKey)':'pathKey'},?)${c.prefix?'=1':'>0'})`;}
       }else if(c.field==='name'){
         const value=c.literal.toLowerCase(),legacyUnicode=legacy&&/[^\x00-\x7f]/.test(value),useFts=!legacyUnicode&&[...value].length>=3&&seed('names_fts','"'+value.replace(/"/g,'""')+'"');
@@ -534,6 +760,9 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
       parts.push(c.negate?'NOT '+test:test);
     }
     else if(c.alternatives)parts.push('('+c.alternatives.map(t=>'('+literal(t,pq.matchCase??false)+')').join(' OR ')+')');
+    else if(c.entry)parts.push(c.entry==='folder'?'f.slash=1':'f.slash=0');
+    else if(c.special==='empty')parts.push("(f.slash=0 OR NOT EXISTS (SELECT 1 FROM directories child JOIN files x ON x.parent=child.id WHERE child.path=d.path||f.name||'/'))");
+    else if(c.special==='dupe')parts.push('EXISTS (SELECT 1 FROM files same INDEXED BY file_names WHERE same.nameKey=f.nameKey AND same.id<>f.id)');
     else throw new Error('Unsupported indexed constraint');
   };
   if(union){
@@ -548,7 +777,7 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
   if(!pq.fuzzy.length&&!pq.constraints.length&&pq.favorites===undefined&&!pq.omit?.includes('noise'))baseTotal=context.rows;
   if(exclusions.length){
     const excluded=exclusions.join(' OR ');
-    if(preview){
+    if(preview||localRange){
       if(rules.length){parts.push('NOT ('+rules.map(()=> 'd.pathKey GLOB ?').join(' OR ')+')');args.push(...rules.map(r=>r.glob));}
       if(pq.omit?.includes('hidden'))parts.push("NOT (f.nameKey GLOB '.*' OR d.pathKey GLOB '*/.*')");
     }else {
@@ -557,7 +786,7 @@ function sqlPredicate(pq:ParsedQuery,db:Database,index:string,preview=false) {
     else {parts.push('NOT ('+excluded+')');args.push(...excludeArgs);baseTotal=undefined;baseCounter=undefined;}
     }
   }
-  return {sql:parts.filter(p=>p.replace(/[()\s]/g,'')!=='1').join(' AND ')||'1',args,baseSql,baseArgs,baseTotal,baseCounter,omittedSet};
+  return {localRange,sql:parts.filter(p=>p.replace(/[()\s]/g,'')!=='1').join(' AND ')||'1',args,baseSql,baseArgs,baseTotal,baseCounter,omittedSet};
 }
 
 // Merge a bounded, verified prefix with the existing indexed order. Removed
@@ -605,13 +834,38 @@ function recentPage(db:Database,total:number,limit:number,offset:number,extra:Re
       'Configured exclusions and file permissions apply.'],digest};
 }
 
-export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:number,preview=false,recent?:RecentCandidates) {
-  const db=openReady(index);if(!db)return;
+export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:number,preview=false,recent?:RecentCandidates,options:{previous?:boolean}={}) {
+  if(options.previous&&pq.dcFilter)return;
+  const key=options.previous?previousKey(index):index;
+  const db=options.previous?openPrevious(index,preview):openReady(index,false,preview);if(!db)return;
   db.exec('BEGIN');
   try {
-  const source=getMeta(db,'source');if(source!==baseStamp(index))return;
+  const source=getMeta(db,'source'),current=baseStamp(index);
+  if(options.previous?source===current:source!==current)return;
+  // A cold, on-disk count can be slower than streaming. While the replacement
+  // is building, use the previous lookup for a bounded first page, not an exact count.
+  const bounded=options.previous&&offset===0&&!pq.contentCandidates?.length&&!pq.constraints.some(c=>c.special)&&fs.existsSync(searchIndexPath(index)+'.building');
+  const sample=bounded?lookupCandidates(db,pq,limit,offset,true):undefined;
+  const result=sample?{paths:sample.paths,properties:sample.properties,offset,nextOffset:null,snapshotId:`${source}:previous:bounded`,
+    snapshot:true,complete:false,coverage:{indexed:connections.get(key)!.rows,matched:sample.paths.length,metadataUnknown:null},
+    engine:'sqlite-trigram',warnings:['Only a bounded page is shown while the new lookup is preparing.','Configured exclusions and file permissions apply.']}
+    :preparedPage(index,key,db,source,pq,limit,offset,preview,options.previous?undefined:recent);
+  if(!options.previous)return result;
+  // Live journal syncs keep updating it after its snapshot, so its own mtime is the better age.
+  const builtAt=new Date(fs.statSync(searchIndexPath(index)).mtimeMs);
+  return {...result,complete:false,stale:true,previous:{source,builtAt:builtAt.toISOString()},
+    warnings:[`Showing the lookup from ${builtAt.toLocaleString()}; the new snapshot is being prepared.`,...result.warnings]};
+  } catch(e) {
+    try {if(db.inTransaction)db.exec('ROLLBACK');}finally{closeCached(key);}
+    throw e;
+  } finally {
+    // The main database is read-only; commit only the bounded TEMP cache changes.
+    if(connections.get(key)?.db===db&&db.inTransaction)db.exec('COMMIT');
+  }
+}
+function preparedPage(index:string,key:string,db:Database,source:string,pq:ParsedQuery,limit:number,offset:number,preview:boolean,recent?:RecentCandidates) {
   const liveRevision=getMeta(db,'liveRevision'),propertiesRevision=getMeta(db,'propertiesRevision');
-  const context=connections.get(index)!,revision=`${source}:${getMeta(db,'namesRevision')??liveRevision}`;
+  const context=connections.get(key)!,revision=`${source}:${getMeta(db,'namesRevision')??liveRevision}`;
   const observedRevision=`${source}:${liveRevision}:${propertiesRevision}`,s=fs.statSync(searchIndexPath(index)),fileStamp=`${s.mtimeMs}:${s.size}`;
   // Unversioned external edits are conservatively treated as membership changes.
   if(context.revision!==revision||(context.fileStamp!==fileStamp&&context.observedRevision===observedRevision)){
@@ -624,51 +878,73 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
     for(const [key,value] of context.counts)if(value.properties)context.counts.delete(key);
   }
   context.propertiesRevision=propertiesRevision;context.observedRevision=observedRevision;context.fileStamp=fileStamp;
-  if(recent&&!preview){
+  const usesCreated=!!pq.dcFilter;
+  if(usesCreated&&getMeta(db,'createdCursor')===undefined)throw new Error(`Creation dates are not indexed; run fe properties --created --index ${index}`);
+  if(recent&&!preview&&!usesCreated){
     const {digest,...result}=recentPage(db,context.rows,limit,offset,recent);
     return {...result,[preparedFileStamp]:JSON.stringify([s.mtimeMs,s.size,context.inode]),
       snapshotId:`${source}:${liveRevision}:${propertiesRevision}:0${digest}`,snapshot:true,engine:'sqlite-trigram'};
   }
   preview=preview&&offset===0&&pq.favorites===undefined;
-  const plan=sqlPredicate(pq,db,index,preview);
-  const from=' FROM files f JOIN directories d ON d.id=f.parent WHERE '+plan.sql;
-  const needsDirectories=/\bd\./.test(plan.sql),countFrom=needsDirectories?from:' FROM files f WHERE '+plan.sql;
+  const plan=sqlPredicate(pq,db,key,preview);
+  const range=plan.localRange;
+  const base=' FROM files f'+(range?' INDEXED BY parent_names':'');
+  let from=base+' JOIN directories d ON d.id=f.parent WHERE '+plan.sql;
   const usesSize=!!pq.sizeFilter||pq.sort==='big'||pq.sort==='small',usesDate=!!pq.dmFilter||pq.sort==='new'||pq.sort==='old';
-  const known=[...(usesSize?['f.size IS NOT NULL']:[]),...(usesDate?['f.mtime IS NOT NULL']:[])].join(' AND ')||'1';
+  const empty=pq.constraints.some(c=>c.special==='empty');
+  const local=range&&localPropertyQuery(pq)?scopedProperties(db,from,plan.args,usesSize||empty,usesDate):undefined;
+  if(local){
+    // Reuse the normal SQL predicates, relevance scores and tie breakers.
+    // These IDs already satisfy all non-property constraints.
+    from=" FROM (SELECT b.id,b.parent,b.name,b.nameKey,b.slash,json_extract(j.value,'$[1]') AS size,"+
+      "json_extract(j.value,'$[2]') AS mtime,json_extract(j.value,'$[3]') AS dir"+
+      " FROM json_each(?) j CROSS JOIN files b ON b.id=json_extract(j.value,'$[0]')) f JOIN directories d ON d.id=f.parent WHERE 1";
+    plan.args=[local.data];
+  }
+  const needsDirectories=!!local||/\bd\./.test(plan.sql),countFrom=needsDirectories?from:base+' WHERE '+plan.sql;
+  const known=[...(usesSize?['f.size IS NOT NULL']:empty?['(f.slash=1 OR f.size IS NOT NULL)']:[]),...(usesDate?['f.mtime IS NOT NULL']:[]),...(usesCreated?['f.createdMs IS NOT NULL AND f.createdMs<>0']:[])].join(' AND ')||'1';
   const total=()=>{
+    if(local)return local.count;
     const base=plan.baseTotal??plan.baseCounter?.();
     if(base===undefined)return plan.sql==='1'?context.rows:db.query('SELECT count(*) AS n'+countFrom).get(...plan.args).n;
     if(!plan.omittedSet)return base;
     const excluded=plan.baseSql==='1'?plan.omittedSet.count:db.query(`SELECT count(*) AS n FROM temp.${plan.omittedSet.table} excluded CROSS JOIN files f ON f.id=excluded.id${/\bd\./.test(plan.baseSql)?' JOIN directories d ON d.id=f.parent':''} WHERE ${plan.baseSql}`).get(...plan.baseArgs).n;
     return base-excluded;
   };
-  const filters:string[]=[],args=[...plan.args];
+  const filters:string[]=empty?['(f.slash=1 OR f.size=0)']:[],args=[...plan.args];
   if(pq.sizeFilter){
     const op=pq.sizeFilter.op;
     if(op==='range'){filters.push('f.size BETWEEN ? AND ?');args.push(pq.sizeFilter.bytes,pq.sizeFilter.maxBytes);}
     else {const sqlOp=({'<':'<','>':'>','<=':'<=','>=':'>=','=':'='} as Record<string,string>)[op];if(!sqlOp)throw new Error('Invalid size operator');filters.push(`f.size ${sqlOp} ?`);args.push(pq.sizeFilter.bytes);}
   }
-  const timeBucket=pq.dmFilter?Math.floor(Date.now()/60000)*60000:0;
+  const timeBucket=pq.dmFilter||pq.dcFilter?Math.floor(Date.now()/60000)*60000:0;
   if(pq.dmFilter){
     filters.push(pq.dmFilter.older?'f.mtime<=?':'f.mtime>=?');
-    args.push(timeBucket-pq.dmFilter.days*86400000);
+    args.push(dmCutoff(pq.dmFilter,timeBucket));
+  }
+  if(pq.dcFilter){
+    filters.push(pq.dcFilter.older?'f.createdMs<>0 AND f.createdMs<=?':'f.createdMs<>0 AND f.createdMs>=?');
+    args.push(dmCutoff(pq.dcFilter,timeBucket));
   }
   const filtered=from+(filters.length?' AND '+filters.join(' AND '):'');
-  const countKey=JSON.stringify([plan.sql,plan.args,known,pq.sizeFilter,pq.dmFilter,timeBucket]);
-  let coverage=context.counts.get(countKey);
+  const countKey=local?local.digest:JSON.stringify([plan.sql,plan.args,known,pq.sizeFilter,pq.dmFilter,timeBucket,...(pq.dcFilter?[pq.dcFilter]:[])]);
+  let coverage=local?undefined:context.counts.get(countKey);
   // Small scopes count cheaply; avoid disk writes on their interactive path.
-  const durableKey=context.rows>=100000&&!pq.contentCandidates?.length?countCacheKey([s.dev,context.inode,s.mtimeMs,s.size,source,liveRevision,propertiesRevision],
-    [pq.fuzzy,pq.constraints,pq.matchCase,pq.wholeWord,pq.omit,pq.favorites,pq.sizeFilter,pq.dmFilter,usesSize,usesDate,timeBucket,...(namesOnly(pq)?['names']:[])]):undefined;
+  const durableKey=!local&&context.rows>=100000&&!pq.contentCandidates?.length?countCacheKey([s.dev,context.inode,s.mtimeMs,s.size,source,liveRevision,propertiesRevision],
+    [pq.fuzzy,pq.constraints,pq.matchCase,pq.wholeWord,pq.omit,pq.favorites,pq.sizeFilter,pq.dmFilter,usesSize,usesDate,timeBucket,...(namesOnly(pq)?['names']:[]),...(pq.dcFilter?[pq.dcFilter]:[])]):undefined;
   if(!coverage&&!preview&&durableKey){coverage=readExactCounts(index,durableKey);if(coverage){if(context.counts.size>=512)context.counts.delete(context.counts.keys().next().value!);context.counts.set(countKey,coverage);}}
   if(!coverage&&!preview){
     const value={total:total(),known:0};
     const broadCount=value.total>Math.max(10000,Math.floor(context.rows/20))&&!/names_fts|directories_fts|rtrim\(f\.nameKey/.test(countFrom);
     const knownFrom=broadCount?countFrom.replace(' FROM files f',` FROM files f INDEXED BY ${usesSize?'file_size':'file_modified'}`):countFrom;
-    value.known=known==='1'?value.total:db.query(`SELECT count(*) AS n${knownFrom} AND ${known}`).get(...plan.args).n;
-    coverage={...value,matched:filters.length?db.query('SELECT count(*) AS n'+filtered).get(...args).n:value.total,properties:usesSize||usesDate};
+    const creation=usesCreated?db.query(`SELECT count(CASE WHEN ${known} THEN 1 END) AS known,count(CASE WHEN f.createdMs IS NULL THEN 1 END) AS createdUnchecked,count(CASE WHEN f.createdMs=0 THEN 1 END) AS createdUnknown${countFrom}`).get(...plan.args):undefined;
+    value.known=creation?.known??(known==='1'?value.total:db.query(`SELECT count(*) AS n${knownFrom} AND ${known}`).get(...plan.args).n);
+    coverage={...value,...creation,matched:filters.length?db.query('SELECT count(*) AS n'+filtered).get(...args).n:value.total,properties:usesSize||usesDate||usesCreated||empty};
     if(durableKey)writeExactCounts(index,durableKey,coverage);
-    if(context.counts.size>=512)context.counts.delete(context.counts.keys().next().value!);
-    context.counts.set(countKey,coverage!);
+    if(!local){
+      if(context.counts.size>=512)context.counts.delete(context.counts.keys().next().value!);
+      context.counts.set(countKey,coverage!);
+    }
   }
   const matched=coverage?.matched??context.rows;
   // sort:type has no index: it orders the matched set by the lower-cased extension (empty when the name has no dot).
@@ -683,14 +959,26 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   const indexes:Record<string,string>={name:'file_names','name-desc':'file_names',big:'file_size',small:'file_size',new:'file_modified',old:'file_modified'};
   const pathOrder=pq.sort==='path'||pq.sort==='path-desc';
   let pageFrom=filtered;
-  const broad=preview?!/names_fts|directories_fts|rtrim\(f\.nameKey/.test(plan.sql)&&!pq.sizeFilter&&!pq.dmFilter:matched>Math.max(10000,context.rows/20)&&!(/rtrim\(f\.nameKey/.test(plan.sql)&&matched<500000);
+  const broad=preview?!/names_fts|directories_fts|rtrim\(f\.nameKey/.test(plan.sql)&&!pq.sizeFilter&&!pq.dmFilter&&!pq.dcFilter:matched>Math.max(10000,context.rows/20)&&!(/rtrim\(f\.nameKey/.test(plan.sql)&&matched<500000);
   if(pathOrder&&getMeta(db,'ordered')==='1'&&broad)pageFrom=filtered.replace(' FROM files f JOIN directories d ON d.id=f.parent',' FROM directories d INDEXED BY directory_names CROSS JOIN files f INDEXED BY parent_names ON f.parent=d.id');
   else if(broad){const indexName=indexes[pq.sort||'name'];if(indexName)pageFrom=filtered.replace(' FROM files f JOIN directories d ON d.id=f.parent',` FROM files f INDEXED BY ${indexName} CROSS JOIN directories d ON d.id=f.parent`);}
   let rows:any[];
+  // Type has no covering order; don't sort the whole lookup before showing the first rows.
+  const boundedType=preview&&!range&&context.rows>32768&&(sort==='type'||sort==='type-desc');
+  if(boundedType){
+    const low=db.query('SELECT min(id) AS id FROM files').get().id;
+    const page=filtered.replace(' FROM files f JOIN directories d ON d.id=f.parent',' FROM files f NOT INDEXED CROSS JOIN directories d ON d.id=f.parent');
+    rows=db.query(`SELECT ${FULL} AS path,f.size,f.mtime,f.dir${page} AND f.id>=? AND f.id<? ORDER BY ${order} LIMIT ?`).all(...args,low,low+32768,limit);
+    return {paths:rows.map(r=>r.path),properties:rows,offset,nextOffset:null,
+      [preparedFileStamp]:JSON.stringify([s.mtimeMs,s.size,context.inode]),
+      snapshotId:`${source}:${liveRevision}:${propertiesRevision}:${timeBucket}:preview`,snapshot:true,complete:false,provisional:true,
+      coverage:{indexed:context.rows,matched:null,metadataUnknown:null},engine:'sqlite-trigram',
+      warnings:['Preview from a bounded part of the lookup; global order and count are pending.','Configured exclusions and file permissions apply.']};
+  }
   // A single lowercase name prefix necessarily matches the full-path literal.
   // Its lexical tiers (exact/stem and prefix) outrank every non-prefix match,
   // even with the bounded learned boost. Rank only that indexed name range.
-  const group=termGroups(pq),prefix=ranking&&!pq.contentCandidates?.length&&!pq.wholeWord&&pq.matchCase!==true&&group.length===1&&group[0].length===1&&/^[a-z0-9_-]+$/.test(group[0][0])&&!pq.constraints.length&&pq.favorites===undefined&&!pq.sizeFilter&&!pq.dmFilter&&!pq.omit?.length&&selections.every(s=>s.boost>=0&&s.boost<=48)?group[0][0]:undefined;
+  const group=termGroups(pq),prefix=ranking&&!pq.contentCandidates?.length&&!pq.wholeWord&&pq.matchCase!==true&&group.length===1&&group[0].length===1&&/^[a-z0-9_-]+$/.test(group[0][0])&&!pq.constraints.length&&pq.favorites===undefined&&!pq.sizeFilter&&!pq.dmFilter&&!pq.dcFilter&&!pq.omit?.length&&selections.every(s=>s.boost>=0&&s.boost<=48)?group[0][0]:undefined;
   let prefixRows:any[]|undefined;
   if(prefix){
     const upper=prefix.slice(0,-1)+String.fromCharCode(prefix.charCodeAt(prefix.length-1)+1);
@@ -724,7 +1012,7 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
     }
   }
   if(prefixRows)rows=prefixRows;
-  else if(ranking&&!pq.fuzzy.length&&!pq.constraints.length&&!pq.favorites&&!pq.sizeFilter&&!pq.dmFilter){
+  else if(ranking&&!pq.fuzzy.length&&!pq.constraints.length&&!pq.favorites&&!pq.sizeFilter&&!pq.dmFilter&&!pq.dcFilter){
     // Empty smart views can stop on the covering name index as soon as a
     // human-content bucket fills the page. No whole-index relevance sort.
     rows=[];let skip=pageOffset;
@@ -777,21 +1065,16 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
   if(reverse)rows.reverse();
   if(preview)return {paths:rows.map(r=>r.path),properties:rows,offset,nextOffset:null,
     [preparedFileStamp]:JSON.stringify([s.mtimeMs,s.size,context.inode]),
-    snapshotId:`${source}:${liveRevision}:${propertiesRevision}:${timeBucket}`,snapshot:true,complete:false,provisional:true,
+    snapshotId:`${source}:${liveRevision}:${propertiesRevision}:${timeBucket}${local?.digest??''}`,snapshot:true,complete:false,provisional:true,
     coverage:{indexed:context.rows,matched:null,metadataUnknown:null},engine:'sqlite-trigram',warnings:['Exact match count is pending.','Configured exclusions and file permissions apply.']};
   const unknown=coverage!.total-coverage!.known;
   return {paths:rows.map(r=>r.path),properties:rows,offset,nextOffset:offset+rows.length<matched?offset+rows.length:null,
     [preparedFileStamp]:JSON.stringify([s.mtimeMs,s.size,context.inode]),
-    snapshotId:`${source}:${liveRevision}:${propertiesRevision}:${timeBucket}`,snapshot:true,complete:unknown===0,
-    coverage:{indexed:connections.get(index)!.rows,matched,metadataUnknown:unknown},engine:'sqlite-trigram',
-    warnings:[...(unknown?[`${unknown} matching paths have unknown file properties; run fe properties --index ${index}.`]:[]),'Configured exclusions and file permissions apply.']};
-  } catch(e) {
-    try {if(db.inTransaction)db.exec('ROLLBACK');}finally{closeCached(index);}
-    throw e;
-  } finally {
-    // The main database is read-only; commit only the bounded TEMP cache changes.
-    if(connections.get(index)?.db===db&&db.inTransaction)db.exec('COMMIT');
-  }
+    snapshotId:`${source}:${liveRevision}:${propertiesRevision}:${timeBucket}${local?.digest??''}`,snapshot:true,complete:unknown===0,
+    coverage:{indexed:context.rows,matched,metadataUnknown:unknown,...(usesCreated?{createdUnchecked:coverage!.createdUnchecked,createdUnknown:coverage!.createdUnknown}:{})},engine:'sqlite-trigram',
+    warnings:[...(usesCreated&&coverage!.createdUnchecked?[`${coverage!.createdUnchecked} paths have not been checked for creation date; run fe properties --created --index ${index}.`]:[]),
+      ...(usesCreated&&coverage!.createdUnknown?[`${coverage!.createdUnknown} paths have no available creation date.`]:[]),
+      ...(unknown&&!usesCreated?[`${unknown} matching paths have unknown file properties; run fe properties --index ${index}.`]:[]),'Configured exclusions and file permissions apply.']};
 }
 
 /** Exact selective filename search while the prepared lookup trails the journal.
@@ -799,7 +1082,7 @@ export function searchPrepared(index:string,pq:ParsedQuery,limit:number,offset:n
  * pending rows matching the same query, then check each candidate's ancestry.
  * Higher-cardinality searches use the regular ordered, resumable lookup. */
 export function canReadPendingLiteral(pq:ParsedQuery,offset:number) {
-  if(offset||pq.contentCandidates?.length||pq.sort||pq.smart||pq.wholeWord||pq.matchCase!==undefined||pq.omit?.length||pq.favorites||pq.fuzzy.length||pq.sizeFilter||pq.dmFilter||pq.constraints.length!==1)return false;
+  if(offset||pq.contentCandidates?.length||pq.sort||pq.smart||pq.wholeWord||pq.matchCase!==undefined||pq.omit?.length||pq.favorites||pq.fuzzy.length||pq.sizeFilter||pq.dmFilter||pq.dcFilter||pq.constraints.length!==1)return false;
   const c=pq.constraints[0];
   return !c.negate&&c.field!=='folder'&&!!c.literal&&[...c.literal].length>=3&&!c.literal.includes('/');
 }
@@ -894,7 +1177,7 @@ export function exactPendingLiteral(index:string,pq:ParsedQuery,limit:number,pen
  * indexed basename lookup. Every candidate is checked against the exact latest
  * path and ancestor barriers in the same read transaction. */
 export function pendingFilenamePage(index:string,pq:ParsedQuery,limit:number,offset:number,pending:PendingSearch) {
-  if(offset||pq.sizeFilter||pq.dmFilter||['new','old','big','small'].includes(pq.sort||''))return;
+  if(offset||pq.sizeFilter||pq.dmFilter||pq.dcFilter||['new','old','big','small'].includes(pq.sort||''))return;
   const terms=[...pq.fuzzy.flatMap(t=>t.replace(/^'/,'').split('|')),...pq.constraints.filter(c=>!c.negate&&c.field!=='folder').map(c=>c.literal||'')].filter(t=>t.length>=2);
   if(!terms.length)return;
   const prepared=openReady(index);if(!prepared)return;
@@ -997,6 +1280,7 @@ function recentJournalMatches(index:string,pq:ParsedQuery,pending:PendingSearch,
 /** Merge verified recent journal matches into one page of the (older) prepared lookup.
  * First page only; later pages stay on the prepared snapshot and say so. */
 export function overlayPending(index:string,pq:ParsedQuery,limit:number,offset:number,base:any,pending:PendingSearch) {
+  if(pq.dcFilter)throw new Error('Creation dates are unavailable until the saved lookup catches up with the journal');
   if(!base)return base;
   const behind=Math.max(0,pending.target-pending.applied);
   const note=`Fast lookup is ${behind} journal revisions behind and is catching up in the background. Recent changes are merged from the journal; older pending changes appear after catch-up.`;
@@ -1007,7 +1291,7 @@ export function overlayPending(index:string,pq:ParsedQuery,limit:number,offset:n
   const props=new Map<string,any>();
   for(const row of (base.properties||[])){const key=row.path.replace(/\/$/,'')||'/';if(!removed.has(key))props.set(key,row);}
   let added=0;
-  const minTime=pq.dmFilter?Date.now()-pq.dmFilter.days*86400000:undefined;
+  const minTime=pq.dmFilter?dmCutoff(pq.dmFilter):undefined;
   for(const p of fresh){
     const key=p.replace(/\/$/,'')||'/';let row:any;
     try{const stat=fs.statSync(key);row={path:stat.isDirectory()&&!p.endsWith('/')?p+'/':p,size:stat.size,mtime:stat.mtimeMs,dir:Number(stat.isDirectory())};}
@@ -1043,11 +1327,11 @@ export function overlayPending(index:string,pq:ParsedQuery,limit:number,offset:n
 }
 
 class PageHeap {
-  values:{p:string;key:string;rank:number}[]=[];bytes=0;
-  constructor(readonly capacity:number,readonly mode='name',readonly query?:ParsedQuery){}
-  compare(a:{p:string;key:string;rank:number},b:{p:string;key:string;rank:number}){if(a.rank!==b.rank)return a.rank-b.rank;const c=a.key<b.key?-1:a.key>b.key?1:a.p<b.p?-1:a.p>b.p?1:0;return this.mode.endsWith('-desc')?-c:c;}
-  worse(a:{p:string;key:string;rank:number},b:{p:string;key:string;rank:number}){return this.compare(a,b)>0;}
-  add(p:string){const file=p.replace(/\/$/,''),key=this.mode.startsWith('path')?path.dirname(file)+'/\0'+path.basename(file):path.basename(file);const value={p,key:key.toLowerCase(),rank:this.query?relevanceScore(p,this.query,this.query.learned?.find(s=>s.path===p)?.boost||0):0};
+  values:{p:string;key:string;rank:number;priority:number}[]=[];bytes=0;
+  constructor(readonly capacity:number,readonly mode='name',readonly query?:ParsedQuery,readonly priority?:((p:string)=>number)){}
+  compare(a:{p:string;key:string;rank:number;priority:number},b:{p:string;key:string;rank:number;priority:number}){if(a.priority!==b.priority)return a.priority-b.priority;if(a.rank!==b.rank)return a.rank-b.rank;const c=a.key<b.key?-1:a.key>b.key?1:a.p<b.p?-1:a.p>b.p?1:0;return this.mode.endsWith('-desc')?-c:c;}
+  worse(a:{p:string;key:string;rank:number;priority:number},b:{p:string;key:string;rank:number;priority:number}){return this.compare(a,b)>0;}
+  add(p:string){const file=p.replace(/\/$/,''),key=this.mode.startsWith('path')?path.dirname(file)+'/\0'+path.basename(file):path.basename(file);const value={p,key:key.toLowerCase(),rank:this.query?relevanceScore(p,this.query,this.query.learned?.find(s=>s.path===p)?.boost||0):0,priority:this.priority?.(p)??0};
     if(this.values.length<this.capacity){this.values.push(value);this.bytes+=Buffer.byteLength(p)*2;let i=this.values.length-1;while(i){const parent=(i-1)>>1;if(!this.worse(this.values[i],this.values[parent]))break;[this.values[i],this.values[parent]]=[this.values[parent],this.values[i]];i=parent;}}
     else if(this.worse(this.values[0],value)){this.bytes+=Buffer.byteLength(p)*2-Buffer.byteLength(this.values[0].p)*2;this.values[0]=value;let i=0;while(2*i+1<this.values.length){let child=2*i+1;if(child+1<this.values.length&&this.worse(this.values[child+1],this.values[child]))child++;if(!this.worse(this.values[child],this.values[i]))break;[this.values[child],this.values[i]]=[this.values[i],this.values[child]];i=child;}}
     if(this.bytes>64*1024*1024)throw new Error('Result page exceeds 64 MiB; use an earlier page or narrower query');
@@ -1055,6 +1339,7 @@ class PageHeap {
   page(offset:number){return this.values.sort((a,b)=>this.compare(a,b)).slice(offset).map(r=>r.p);}
 }
 export async function searchStreaming(index:string,pq:ParsedQuery,limit:number,offset:number) {
+  if(pq.dcFilter)throw new Error(`dc: requires a prepared filename lookup; run fe prepare --index ${index}, then fe properties --created --index ${index}`);
   const stamp=baseStamp(index),delta=deltaFor(index),matches=matcher(pq),heap=new PageHeap(offset+limit,pq.sort,(!pq.sort&&pq.smart)||pq.sort==='relevance'?pq:undefined),start=performance.now();let count=0;
   const properties=!!pq.sizeFilter||!!pq.dmFilter||['big','small','new','old'].includes(pq.sort||'');
   const take=(p:string)=>{if(!matches(p))return;count++;if(!pq.sizeFilter&&!pq.dmFilter)heap.add(p);};

@@ -5,6 +5,7 @@ export interface IndexProgress {
   files: number;
   bytesRead?: number;
   totalBytes?: number;
+  searchable?: number;
   paused: boolean;
 }
 
